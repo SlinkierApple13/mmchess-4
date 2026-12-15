@@ -1,0 +1,30 @@
+# Excluded components (legacy training engine & dual-agent arena)
+legacy_engine/
+arena/
+exported-games/
+
+# Binary archives & compiled executables
+*.zip
+*.exe
+*.out
+*.obj
+*.o
+
+# Endgame tablebase binaries (hosted on GitHub Releases due to >100 MB size)
+tablebases/*.mmtb
+tablebases/*.mmdtz
+tablebases/*.mmw5
+
+# LaTeX build artifacts & older/duplicate rule PDFs
+rules/*.aux
+rules/*.fdb_latexmk
+rules/*.fls
+rules/*.log
+rules/*.synctex.gz
+rules/mmchess-4.13.pdf
+rules/MMChess.pdf
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/

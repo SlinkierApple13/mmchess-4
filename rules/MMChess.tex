@@ -1,0 +1,138 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=23mm]{geometry}
+\usepackage{fontspec,graphicx,booktabs,tabularx,array,enumitem,microtype}
+\setmainfont{CMU Serif}
+\setsansfont{CMU Sans Serif}
+\setmonofont{CMU Typewriter Text}
+\setlength{\parindent}{1.5em}
+\setlength{\parskip}{0.3em}
+\linespread{1.13}
+\setlist[itemize]{nosep,leftmargin=1.8em}
+\setlist[enumerate]{nosep,leftmargin=1.8em}
+
+\begin{document}
+\begin{center}
+{\LARGE\bfseries MMChess 4.14\quad Official Rulebook}
+\end{center}
+\vspace{0.4em}
+
+\section{Board, Territories, and Starting Position}
+
+MMChess 4.14 is played by two players, \textbf{White} and \textbf{Black}, on a $9\times10$ checkered board of 90 squares. From White's perspective, files (columns) are labeled from left to right as \texttt{a, b, c, d, e, f, g, h, i}, and ranks (rows) are labeled from bottom to top as \texttt{0} through \texttt{9}. Each square is named by its file letter followed by its rank digit (for example, \texttt{a0}, \texttt{d4}, or \texttt{i9}). The bottom-left corner \texttt{a0} is a \textbf{dark} square, and colors alternate orthogonally across the board.
+
+White moves first, and players alternate turns. On every turn, the side to move must make one legal move; passing is not permitted.
+
+Each player starts with 21 pieces: one King (\texttt{K}), one Queen (\texttt{Q}), one Spearman (\texttt{S}), two Rooks (\texttt{R}), one Marquis (\texttt{M}), two Bishops (\texttt{B}), two Knights (\texttt{N}), two Catapults (\texttt{C}), and nine Pawns (\texttt{P}).
+
+\begin{center}
+\includegraphics[width=0.52\textwidth]{board.png}\\[4pt]
+{\small\itshape Figure 1:\enspace Initial setup of MMChess 4.14. $9\times10$ board, 21 pieces per side;\\ FEN: {\ttfamily rcmqksbcr/1n2b2n1/ppppppppp/9/9/9/9/PPPPPPPPP/1N2B2N1/RCMQKSBCR w - - 0 1}.}
+\end{center}
+
+The board is divided into three horizontal zones:
+\begin{itemize}
+\item \textbf{White's home territory}: ranks \texttt{0}, \texttt{1}, and \texttt{2} (with rank \texttt{0} as White's back rank).
+\item \textbf{Neutral zone}: ranks \texttt{3}, \texttt{4}, \texttt{5}, and \texttt{6}.
+\item \textbf{Black's home territory}: ranks \texttt{7}, \texttt{8}, and \texttt{9} (with rank \texttt{9} as Black's back rank).
+\end{itemize}
+``Forward'' means toward the opponent's back rank: increasing rank numbers for White, and decreasing rank numbers for Black.
+
+\clearpage
+\section{Pieces, Movement, and Captures}
+
+A piece may never move onto a square occupied by a friendly piece. Except for the Knight and Marquis (when jumping) and the Catapult (when capturing), no piece may pass over an occupied square. Unless specified otherwise below, a piece captures an enemy piece by landing on its square and removing it from the board. Castling and \emph{en passant} captures do not exist.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.32}
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+\toprule
+\textbf{Piece} & \textbf{Movement and Capture Rules} \\
+\midrule
+King (\texttt{K}) & Moves or captures 1 square in any of the 8 orthogonal or diagonal directions. While \emph{powered}, moves and captures like a King + Rook (1 step diagonally or any distance orthogonally). \\
+Queen (\texttt{Q}) & Moves or captures 1 square in any of the 8 orthogonal or diagonal directions. While \emph{powered}, moves and captures like a King + Bishop (1 step orthogonally or any distance diagonally). \\
+Spearman (\texttt{S}) & Slides 1 or 2 squares in any of the 8 directions through empty squares. Captures an enemy piece 1 square away normally, or performs a 2-square \emph{lunge capture} by stepping 1 square onto an empty square and removing an enemy 2 squares away in that direction. Cannot capture by landing 2 squares away. \\
+Rook (\texttt{R}) & Slides any number of squares orthogonally; captures the first enemy piece in its path. \\
+Marquis (\texttt{M}) & Moves or captures 1 square orthogonally, or jumping in an L-shape ($2\times1$ squares) like a Knight. \\
+Bishop (\texttt{B}) & Slides any number of squares diagonally; captures the first enemy piece in its path. \\
+Knight (\texttt{N}) & Jumps in an L-shape ($2\times1$ squares), leaping over intervening pieces. \\
+Catapult (\texttt{C}) & Slides any number of squares orthogonally onto empty squares without capturing. Captures orthogonally by jumping over exactly one intervening piece (the \emph{screen}, of either color) onto the first enemy piece beyond it. \\
+Pawn (\texttt{P}) & Moves quietly 1 or 2 squares forward through empty squares (see restrictions below). Captures 1 square diagonally forward. Optional promotion upon finishing any move in enemy territory. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Royal Synergy (Powered King and Powered Queen)}
+The King and Queen are the two \textbf{royals}. Each gains an enhanced movement mode when it ventures away from home while its royal partner guards the back rank:
+\begin{itemize}
+\item \textbf{Powered King}: If a friendly Queen occupies her own back rank (\texttt{0} for White, \texttt{9} for Black) and the King is \emph{not} on his own back rank, the King also slides like a Rook (\texttt{R}), becoming King + Rook.
+\item \textbf{Powered Queen}: If a friendly King occupies his own back rank and the Queen is \emph{not} on her own back rank, the Queen also slides like a Bishop (\texttt{B}), becoming King + Bishop.
+\end{itemize}
+If the partner leaves the back rank or is captured, or if the powered royal returns to its own back rank, the bonus capability is lost immediately.
+
+\subsection{Spearman Lunge Capture}
+In any of the 8 directions, if the adjacent square 1 step away is empty:
+\begin{itemize}
+\item The Spearman may move quietly to that adjacent square, or quietly 2 squares in that direction if the second square is also empty.
+\item If the square 2 squares away contains an enemy piece, the Spearman may \textbf{not} land on it; instead, it may perform a \textbf{lunge capture}: it steps 1 square onto the empty intermediate square and removes the enemy piece 2 squares away from the board. Moving quietly 1 square to the intermediate square without capturing remains a distinct legal choice.
+\end{itemize}
+
+\subsection{Pawn Movement and Two-Tier Optional Promotion}
+A Pawn moves forward 1 or 2 squares onto an empty square; it never captures orthogonally. A Pawn may make a 2-square forward move only if \textbf{all} of the following hold:
+\begin{enumerate}
+\item Both the intermediate square and the destination square are empty.
+\item The intermediate square is \textbf{not} inside the opponent's home territory.
+\item The intermediate square is \textbf{not} attacked by any enemy piece, evaluated \emph{after} lifting the Pawn from its starting square (so discovered attacks through the Pawn's starting square block the double step).
+\end{enumerate}
+
+Promotion is \textbf{optional} and occurs whenever a Pawn finishes any move---including a 1-square forward move, a 2-square forward move, or a diagonal capture---inside the opponent's home territory:
+\begin{itemize}
+\item \textbf{Enemy territory ranks} (ranks \texttt{7}--\texttt{8} for White; ranks \texttt{1}--\texttt{2} for Black): the Pawn may promote to a \textbf{Bishop} (\texttt{B}), \textbf{Knight} (\texttt{N}), or \textbf{Catapult} (\texttt{C}), or remain a Pawn.
+\item \textbf{Final rank} (rank \texttt{9} for White; rank \texttt{0} for Black): the Pawn may additionally promote to a \textbf{Rook} (\texttt{R}), \textbf{Spearman} (\texttt{S}), or \textbf{Marquis} (\texttt{M}), giving six promotion choices (\texttt{R}, \texttt{S}, \texttt{M}, \texttt{B}, \texttt{N}, \texttt{C}) plus remaining a Pawn.
+\end{itemize}
+A Pawn that chooses not to promote may promote on a subsequent move that finishes inside the opponent's home territory.
+
+\subsection{Attack Squares}
+A piece attacks a square if it could capture a hypothetical enemy piece placed on that square:
+\begin{itemize}
+\item \textbf{Pawn}: attacks the two squares 1 step diagonally forward; it does not attack straight forward.
+\item \textbf{Spearman}: attacks all 8 adjacent squares, plus any square 2 steps away in any direction whose intermediate square is empty.
+\item \textbf{Catapult}: along each orthogonal ray, attacks all squares strictly beyond the first intervening piece (the screen) up to and including the next occupied square.
+\item \textbf{Powered King / Powered Queen}: attack squares reflect their active powered movement.
+\end{itemize}
+Even if a piece is pinned and cannot legally move, its attack squares still count normally.
+
+\section{Check, Victory, and Draws}
+
+\subsection{Dual Royals and Check}
+Victory requires eliminating the opponent's royal presence. Because each side begins with two royals (King and Queen), a single royal may be captured like any other piece:
+\begin{itemize}
+\item While a player has \textbf{both} a King and a Queen on the board, that side is \textbf{never} in check.
+\item A player is \textbf{in check} when one of their two royals has already been captured and their \textbf{sole remaining royal} is attacked by an enemy piece.
+\item A player may never make a move that leaves their sole remaining royal under attack (including exposing a sole royal by moving it or moving a pinned piece).
+\end{itemize}
+
+\subsection{Victory Conditions}
+A player wins immediately if the opponent is to move and has \textbf{no legal moves}:
+\begin{itemize}
+\item \textbf{Checkmate} (\texttt{\#}): the side to move is in check and has no legal move. The checking player wins (\texttt{1-0} or \texttt{0-1}).
+\item \textbf{Stalemate} (\texttt{=}): the side to move is \emph{not} in check and has no legal move. \textbf{Stalemate is a win for the stalemating player} (\texttt{1-0} or \texttt{0-1}), not a draw.
+\end{itemize}
+
+\subsection{Draw Conditions}
+A game ends in a draw (\texttt{1/2-1/2}) if any of the following occurs:
+\begin{enumerate}
+\item \textbf{150-ply no-capture / no-pawn-move rule}: 150 consecutive half-moves (75 full turns) are played without a capture (including Spearman lunges) and without a Pawn move.
+\item \textbf{Threefold repetition}: the same board position and side to move occur for the third time (not necessarily consecutively).
+\item \textbf{Draw by agreement}: both players agree to a draw.
+\end{enumerate}
+
+Checkmate and stalemate take precedence over the 150-ply rule: if a move leaves the opponent with no legal moves on the 150th ply without a capture or Pawn move, that player wins by checkmate or stalemate.
+
+\section{Notation}
+
+\begin{itemize}
+\item \textbf{Standard Algebraic Notation (SAN)}: Uses piece letters \texttt{K}, \texttt{Q}, \texttt{S}, \texttt{R}, \texttt{M}, \texttt{B}, \texttt{N}, \texttt{C} and omits the letter for Pawns. Captures use \texttt{x} (e.g., \texttt{dxc4}, \texttt{Rxd9}). Spearman lunges write the \emph{landing} square followed by \texttt{*} (e.g., \texttt{Se3*}). Optional Pawn promotions append a colon and the promoted piece letter (e.g., \texttt{c8:B}, \texttt{b9:R}). Suffixes are \texttt{+} for check, \texttt{\#} for checkmate, and \texttt{=} for stalemate. Standard file/rank disambiguation applies when two identical pieces can make the same move.
+\item \textbf{FEN}: Ten rank strings (width 9) separated by \texttt{/} from rank \texttt{9} down to rank \texttt{0} (digits \texttt{1}--\texttt{9} denote consecutive empty squares, with \texttt{9} for an empty rank), followed by side to move (\texttt{w} or \texttt{b}), \texttt{- -}, halfmove clock, and fullmove number.
+\item \textbf{PGN}: Standard PGN tags with \texttt{[Variant "MMChess 4.14"]}, \texttt{[SetUp "1"]}, and \texttt{[FEN "..."]}, followed by SAN movetext and result (\texttt{1-0}, \texttt{0-1}, \texttt{1/2-1/2}, or \texttt{*}).
+\end{itemize}
+\end{document}

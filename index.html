@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>MMChess 4.14 · Local play</title>
+  <link rel="icon" href="images/king_light.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="rules.js"></script>
+  <script defer src="vendor/fzstd.js"></script>
+  <script defer src="tablebase.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-flip" viewBox="0 0 24 24"><path d="M8 19V5m-4 4 4-4 4 4m4-4v14m-4-4 4 4 4-4"/></symbol>
+    <symbol id="icon-sound" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m3-8a7 7 0 0 1 0 10"/></symbol>
+    <symbol id="icon-muted" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 10l4 4m0-4-4 4"/></symbol>
+    <symbol id="icon-first" viewBox="0 0 24 24"><path d="M6 6v12m12-12-6 6 6 6"/></symbol>
+    <symbol id="icon-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-last" viewBox="0 0 24 24"><path d="M18 6v12M6 6l6 6-6 6"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14"/></symbol>
+    <symbol id="icon-pointer" viewBox="0 0 24 24"><path d="m5 3 6.2 16.5 2.6-5.7 5.7-2.6zM14 14l5 5"/></symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></symbol>
+    <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+    <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="icon-clear" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+    <symbol id="icon-royals" viewBox="0 0 24 24"><path d="m3 18 2-10 4.5 4.5L12 5l2.5 7.5L19 8l2 10z"/><path d="M4 21h16"/></symbol>
+    <symbol id="icon-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-flag" viewBox="0 0 24 24"><path d="M5 4v17M5 5h11l-2 4.5 2 4.5H5"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><img src="images/king_light.svg" alt="">MMChess 4.14</div>
+      <nav aria-label="Mode">
+        <button id="nav-play" class="nav-button active" aria-pressed="true">Play</button>
+        <button id="nav-editor" class="nav-button" aria-pressed="false">Board Editor</button>
+        <a id="training-dashboard" class="nav-button" href="/" hidden>Training</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="table" aria-label="Chessboard and players">
+      <div id="top-player" class="player"></div>
+      <div id="top-tray" class="editor-tray" aria-label="Top piece tray" hidden></div>
+      <div id="board" class="board" role="group" aria-label="Nine by ten chessboard">
+        <svg id="board-marks" class="board-marks" viewBox="0 0 9 10" aria-hidden="true"></svg>
+      </div>
+      <div id="bottom-player" class="player"></div>
+      <div id="bottom-tray" class="editor-tray" aria-label="Bottom piece tray" hidden></div>
+    </section>
+
+    <aside class="sidebar" aria-label="Board controls">
+      <section id="play-panel">
+        <div class="section-title">
+          <div><h1 id="play-title">Local play</h1><p id="play-description">Right-click to circle. Right-drag to draw an arrow.</p></div>
+          <button id="new-game" class="button"><svg class="icon"><use href="#icon-plus"/></svg>New game</button>
+        </div>
+
+        <div class="card game-card">
+          <div class="game-status">
+            <div id="status" aria-live="polite"></div>
+            <div id="counter" class="counter" title="Consecutive plies without a capture or pawn move"></div>
+          </div>
+          <div class="game-body">
+            <div class="move-pane">
+              <div class="move-header"><span>№</span><span>White</span><span>Black</span></div>
+              <div id="move-list" class="move-list" aria-label="Move history"></div>
+            </div>
+            <section id="book-card" class="book-pane" aria-label="Endgame tablebase book" hidden>
+              <div class="book-header">
+                <span class="book-title"><svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>Tablebase</span>
+                <span id="book-source" class="book-source"></span>
+                <div class="book-tools">
+                  <button id="book-folder" class="book-tool" title="Choose tablebase folder" aria-label="Choose tablebase folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></button>
+                  <button id="book-close" class="book-tool" title="Close book" aria-label="Close book"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+                </div>
+              </div>
+              <div id="book-summary" class="book-summary" hidden></div>
+              <div id="book-body" class="book-body"></div>
+              <input id="tb-folder-input" type="file" webkitdirectory multiple hidden>
+            </section>
+          </div>
+          <div class="history-controls" aria-label="Replay controls">
+            <button class="icon-button" data-step="first" title="First position" aria-label="First position"><svg class="icon"><use href="#icon-first"/></svg></button>
+            <button class="icon-button" data-step="prev" title="Previous position" aria-label="Previous position"><svg class="icon"><use href="#icon-prev"/></svg></button>
+            <button class="icon-button" data-step="next" title="Next position" aria-label="Next position"><svg class="icon"><use href="#icon-next"/></svg></button>
+            <button class="icon-button" data-step="last" title="Latest position" aria-label="Latest position"><svg class="icon"><use href="#icon-last"/></svg></button>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="draw" class="button">Draw</button>
+          <button id="resign" class="button" title="Resign for player at turn"><svg class="icon" aria-hidden="true"><use href="#icon-flag"/></svg>Resign</button>
+          <button id="bot-retry" class="button" hidden>Retry bot move</button>
+          <button id="book-toggle" class="button" aria-label="Endgame tablebase book" aria-pressed="false" title="Endgame tablebase book [B]"><svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>Book</button>
+          <button id="sound-toggle" class="button" aria-label="Sound effects" aria-pressed="true" title="Mute sound effects"><svg class="icon" aria-hidden="true"><use href="#icon-sound"/></svg></button>
+          <button class="button flip" aria-label="Flip board" title="Flip board"><svg class="icon"><use href="#icon-flip"/></svg></button>
+        </div>
+      </section>
+
+      <section id="editor-panel" hidden>
+        <div class="section-title">
+          <div><h1>Board editor</h1><p>Drag to move or place. Right-click to erase.</p></div>
+          <button class="button flip" aria-label="Flip board" title="Flip board [F]"><svg class="icon"><use href="#icon-flip"/></svg></button>
+        </div>
+        <div class="card editor-card">
+          <div class="editor-group">
+            <span class="editor-label">Side to move</span>
+            <div class="segmented" role="group" aria-label="Side to move">
+              <button type="button" id="editor-side-w" class="seg-button" data-side="w" aria-pressed="true"><img src="images/king_light.svg" alt="">White</button>
+              <button type="button" id="editor-side-b" class="seg-button" data-side="b" aria-pressed="false"><img src="images/king_dark.svg" alt="">Black</button>
+            </div>
+          </div>
+          <div class="editor-group">
+            <span class="editor-label">Board setup</span>
+            <div class="preset-grid">
+              <button type="button" id="reset-editor" class="button"><svg class="icon"><use href="#icon-reset"/></svg>Standard</button>
+              <button type="button" id="clear-editor" class="button"><svg class="icon"><use href="#icon-clear"/></svg>Clear</button>
+              <button type="button" id="royals-editor" class="button"><svg class="icon"><use href="#icon-royals"/></svg>Royals</button>
+              <button type="button" class="button flip"><svg class="icon"><use href="#icon-flip"/></svg>Flip</button>
+            </div>
+          </div>
+          <div class="editor-group editor-history">
+            <button type="button" id="editor-undo" class="button" title="Undo [Ctrl+Z]"><svg class="icon"><use href="#icon-undo"/></svg>Undo</button>
+            <button type="button" id="editor-redo" class="button" title="Redo [Ctrl+Y]"><svg class="icon"><use href="#icon-redo"/></svg>Redo</button>
+          </div>
+        </div>
+        <button type="button" id="play-position" class="button primary editor-play">Play position</button>
+        <p id="editor-message" class="message" aria-live="polite" hidden></p>
+      </section>
+
+      <section class="card notation" aria-label="Position and game notation">
+        <div class="notation-tabs" aria-label="Notation format">
+          <button id="fen-tab" class="active" aria-pressed="true">FEN</button>
+          <button id="pgn-tab" aria-pressed="false">PGN</button>
+        </div>
+        <div class="notation-body">
+          <label id="notation-label" class="sr-only" for="notation-input">Position FEN</label>
+          <textarea id="notation-input" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="notation-help"></textarea>
+          <p id="notation-message" class="message" aria-live="polite" hidden></p>
+          <div class="notation-actions">
+            <button id="load-notation" class="button">Load FEN</button>
+            <button id="copy-notation" class="button"><svg class="icon"><use href="#icon-copy"/></svg>Copy</button>
+            <button id="export-states" class="button" title="Export PGN with the FEN after every move"><svg class="icon"><use href="#icon-download"/></svg>Export states</button>
+          </div>
+          <details class="notation-guide">
+            <summary>Notation guide</summary>
+            <p id="notation-help"></p>
+          </details>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="new-game-dialog" aria-labelledby="new-game-title">
+    <form method="dialog">
+      <h2 id="new-game-title">Start a new game?</h2>
+      <p>Reset the board to the starting position.</p>
+      <div class="dialog-actions"><button value="cancel" class="button">Cancel</button><button value="start" class="button primary">Start game</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="promotion-dialog" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">Choose promotion</h2>
+    <div id="promotion-options" class="promotion-options"></div>
+    <form method="dialog" class="dialog-actions"><button class="button">Cancel</button></form>
+  </dialog>
+
+  <dialog id="draw-dialog" aria-labelledby="draw-title">
+    <form method="dialog">
+      <h2 id="draw-title">Agree to a draw?</h2>
+      <p>This ends the game for both sides.</p>
+      <div class="dialog-actions"><button value="cancel" class="button">Cancel</button><button value="draw" class="button primary">Agree draw</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="resign-dialog" aria-labelledby="resign-title">
+    <form method="dialog">
+      <h2 id="resign-title">Resign game?</h2>
+      <p id="resign-copy">This resigns for the side to move.</p>
+      <div class="dialog-actions"><button value="cancel" class="button">Cancel</button><button value="resign" class="button danger">Resign</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
