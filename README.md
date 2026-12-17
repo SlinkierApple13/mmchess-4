@@ -42,9 +42,9 @@ Features:
 
 ## Endgame Tablebases (2–5 Piece)
 
-- **Complete W/D/L & DTZ/DTM Summary:** [`tablebases/5pc_summary.md`](tablebases/5pc_summary.md) (covers 2–4 piece endgames + all **189 / 189** pawnless 5-piece **3v2** endgames), along with CSV data in [`tablebases/summary.csv`](tablebases/summary.csv), [`tablebases/dtz_summary.csv`](tablebases/dtz_summary.csv), and [`tablebases/histograms.csv`](tablebases/histograms.csv).
-- **Prebuilt Binary Tablebases (GitHub Release):** Because the 340 binary `.mmtb`, `.mmdtz`, and `.mmw5` files total ~5.26 GB (with individual `.mmw5` files up to 120 MB), they are published as `.zip` archives on the **[`v4.14-tablebases` Release](../../releases/tag/v4.14-tablebases)**:
-  1. Download `mmchess-4.14-tb-2-4pc.zip` (all 2–4 piece `.mmtb` WDL/DTM and `.mmdtz` DTZ tables, ~596 MB) and optionally `mmchess-4.14-tb-5pc-part1.zip`..`part4.zip` (all 189 pawnless 3v2 `.mmw5` tables).
+- **Complete W/D/L & DTZ/DTM Summary:** [`tablebases/5pc_summary.md`](tablebases/5pc_summary.md) (covers 2–4 piece endgames + all **280 / 280** 5-piece **3v2** endgames: **189** pawnless + **91** pawn), along with CSV data in [`tablebases/summary.csv`](tablebases/summary.csv), [`tablebases/dtz_summary.csv`](tablebases/dtz_summary.csv), and [`tablebases/histograms.csv`](tablebases/histograms.csv).
+- **Prebuilt Binary Tablebases (GitHub Release):** Because the 431 binary `.mmtb`, `.mmdtz`, and `.mmw5` files total ~9.32 GB (with individual `.mmw5` files up to ~146 MB), they are published as `.zip` archives on the **[`v4.14-tablebases` Release](../../releases/tag/v4.14-tablebases)**:
+  1. Download `mmchess-4.14-tb-2-4pc.zip` (all 2–4 piece `.mmtb` WDL/DTM and `.mmdtz` DTZ tables, ~596 MiB) and optionally `mmchess-4.14-tb-5pc-part1.zip`..`part4.zip` (all 189 pawnless 3v2 `.mmw5` tables, ~4.68 GiB) and `mmchess-4.14-tb-5pc-pawn-part1.zip`..`part3.zip` (all 91 pawn 3v2 `.mmw5` tables, ~4.06 GiB).
   2. Extract them into the **repository root** so the files land inside `tablebases/`:
      ```powershell
      # PowerShell example from the repository root

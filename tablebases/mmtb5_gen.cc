@@ -28,7 +28,10 @@ constexpr int ROWS = 10;
 constexpr int S = COLS * ROWS; // 90
 constexpr int HALF_COLS = 5;   // a..e (0..4)
 constexpr int HALF_ROWS = 5;   // 0..4
+constexpr int PAWN_N = 72;     // White P: sq 18..89 (ranks 2..9), Black P: sq 0..71 (ranks 0..7)
+constexpr int WP_MIN = 18;
 constexpr int PAIR90_N = S * (S - 1) / 2;         // 4005
+constexpr int PAIR72_N = PAWN_N * (PAWN_N - 1) / 2; // 2556
 constexpr int TRIPLE90_N = S * (S - 1) * (S - 2) / 6; // 117480
 
 constexpr int WHITE = 0;
@@ -72,6 +75,9 @@ enum PieceType : uint8_t {
 };
 
 constexpr PieceType PAWNLESS_TYPES[7] = {PT_Q, PT_S, PT_R, PT_M, PT_B, PT_N, PT_C};
+constexpr PieceType ALL8_TYPES[8]     = {PT_Q, PT_S, PT_R, PT_M, PT_B, PT_N, PT_C, PT_P};
+constexpr PieceType TERR_PROM_TYPES[3]  = {PT_B, PT_N, PT_C};
+constexpr PieceType FINAL_PROM_TYPES[6] = {PT_R, PT_S, PT_M, PT_B, PT_N, PT_C};
 
 char pt_char(PieceType pt) {
     switch (pt) {
@@ -105,6 +111,9 @@ uint8_t HALF_SQ[50]; int8_t HALF_ID[S];
 int PAIR90_IDX[S][S];
 uint8_t PAIR90_A[PAIR90_N], PAIR90_B[PAIR90_N];
 
+int PAIR72_IDX[PAWN_N][PAWN_N];
+uint8_t PAIR72_A[PAIR72_N], PAIR72_B[PAIR72_N];
+
 uint8_t TRIPLE90_A[TRIPLE90_N], TRIPLE90_B[TRIPLE90_N], TRIPLE90_C[TRIPLE90_N];
 
 inline int triple90_idx(int a, int b, int c) {
@@ -126,6 +135,7 @@ void init_tables() {
     std::memset(QUAD_ID, -1, sizeof(QUAD_ID));
     std::memset(HALF_ID, -1, sizeof(HALF_ID));
     std::memset(PAIR90_IDX, -1, sizeof(PAIR90_IDX));
+    std::memset(PAIR72_IDX, -1, sizeof(PAIR72_IDX));
 
     int qcnt = 0, hcnt = 0;
     for (int s = 0; s < S; ++s) {
@@ -169,6 +179,14 @@ void init_tables() {
             PAIR90_B[p90] = static_cast<uint8_t>(b);
             ++p90;
         }
+    int p72 = 0;
+    for (int a = 0; a < PAWN_N; ++a)
+        for (int b = a + 1; b < PAWN_N; ++b) {
+            PAIR72_IDX[a][b] = PAIR72_IDX[b][a] = p72;
+            PAIR72_A[p72] = static_cast<uint8_t>(a);
+            PAIR72_B[p72] = static_cast<uint8_t>(b);
+            ++p72;
+        }
     for (int c = 2; c < S; ++c)
         for (int b = 1; b < c; ++b)
             for (int a = 0; a < b; ++a) {
@@ -181,6 +199,13 @@ void init_tables() {
 
 inline bool on_rank0(int sq) { return sq < COLS; }
 inline bool on_rank9(int sq) { return sq >= S - COLS; }
+inline bool in_enemy_terr(int sq, int side) {
+    int r = sq / COLS;
+    return (side == WHITE) ? (r >= 7) : (r <= 2);
+}
+inline bool on_enemy_back(int sq, int side) {
+    return (side == WHITE) ? on_rank9(sq) : on_rank0(sq);
+}
 
 // =========================================================================
 // Exact 5-piece Geometry, Attacks, Quiet Moves, and Captures (occ1..occ4)
@@ -249,6 +274,36 @@ inline bool piece_attacks(PieceType pt, int p, int target, bool powered, int o1,
         return screens == 1;
     }
     return false;
+}
+
+inline bool piece_attacks_side(PieceType pt, int side, int p, int target, bool powered, int o1, int o2, int o3 = -1, int o4 = -1) {
+    if (pt == PT_P) {
+        int px = p % COLS, py = p / COLS;
+        int ny = py + (side == WHITE ? 1 : -1);
+        int tx = target % COLS, ty = target / COLS;
+        return ty == ny && std::abs(tx - px) == 1;
+    }
+    return piece_attacks(pt, p, target, powered, o1, o2, o3, o4);
+}
+
+template <typename AttackMidFn>
+inline void gen_pawn_pushes_5(int p, int side, int o1, int o2, int o3, int o4, AttackMidFn&& mid_attacked, uint8_t* out, int& cnt) {
+    cnt = 0;
+    auto blocked = [&](int u) { return u == o1 || u == o2 || u == o3 || u == o4; };
+    int step = (side == WHITE) ? COLS : -COLS;
+    int r = p / COLS;
+    if ((side == WHITE && r < ROWS - 1) || (side == BLACK && r > 0)) {
+        int f1 = p + step;
+        if (!blocked(f1)) {
+            out[cnt++] = static_cast<uint8_t>(f1);
+            if (!in_enemy_terr(f1, side)) {
+                int f2 = f1 + step;
+                if (f2 >= 0 && f2 < S && !blocked(f2) && !mid_attacked(f1)) {
+                    out[cnt++] = static_cast<uint8_t>(f2);
+                }
+            }
+        }
+    }
 }
 
 inline void gen_ray_quiet(const int dirs[4][2], int p, int o1, int o2, int o3, int o4, uint8_t* out, int& cnt) {
@@ -446,7 +501,9 @@ struct DepTable4 {
             wk = FLIP_Y[wk]; wa = FLIP_Y[wa]; bk = FLIP_Y[bk]; bb = FLIP_Y[bb];
         }
         int wk_id = (hdr.flags & FLAG_HAS_Y_SYM) ? QUAD_ID[wk] : HALF_ID[wk];
-        uint64_t local = (((uint64_t(wk_id) * hdr.p1_sq_count + wa) * hdr.p2_sq_count + bb) * S) + bk;
+        int p1_id = (hdr.p1 == PT_P) ? (wa - WP_MIN) : wa;
+        int p2_id = bb;
+        uint64_t local = (((uint64_t(wk_id) * hdr.p1_sq_count + p1_id) * hdr.p2_sq_count + p2_id) * S) + bk;
         return wdl5[uint64_t(turn) * half_states + local];
     }
 
@@ -458,11 +515,18 @@ struct DepTable4 {
         int wk_id = (hdr.flags & FLAG_HAS_Y_SYM) ? QUAD_ID[wk] : HALF_ID[wk];
         uint64_t pc = 0, pcnt = 0;
         if (hdr.flags & FLAG_SAME_PAIR) {
-            pcnt = PAIR90_N;
-            pc = PAIR90_IDX[p1][p2];
+            if (hdr.p1 == PT_P) {
+                pcnt = PAIR72_N;
+                pc = PAIR72_IDX[p1 - WP_MIN][p2 - WP_MIN];
+            } else {
+                pcnt = PAIR90_N;
+                pc = PAIR90_IDX[p1][p2];
+            }
         } else {
-            pcnt = uint64_t(S) * S;
-            pc = uint64_t(p1) * S + p2;
+            pcnt = uint64_t(hdr.p1_sq_count) * hdr.p2_sq_count;
+            int i1 = (hdr.p1 == PT_P) ? (p1 - WP_MIN) : p1;
+            int i2 = (hdr.p2 == PT_P) ? (p2 - WP_MIN) : p2;
+            pc = uint64_t(i1) * hdr.p2_sq_count + i2;
         }
         uint64_t local = (uint64_t(wk_id) * pcnt + pc) * S + bk;
         return wdl5[uint64_t(turn) * half_states + local];
@@ -645,6 +709,134 @@ std::vector<uint8_t> decode_w5_block(const uint8_t* comp, size_t comp_sz, size_t
     std::abort();
 }
 
+// =========================================================================
+// Single-turn Nibble-Packed 5-piece WDL5 Dependency Loader (.mmw5)
+// =========================================================================
+struct DepTable5 {
+    Mmw5Header h{};
+    int dims[6]{};
+    bool has_y = false, same_ab = false, loaded = false;
+    PieceType pt_a = PT_NONE, pt_b = PT_NONE, pt_c = PT_NONE;
+    uint64_t half_n = 0;
+    int need_turn = 0;
+    std::vector<uint8_t> wdl_nib; // 4 bits per state: W4_LOSS..W4_WIN
+
+    void load(const fs::path& dir, PieceType a, PieceType b, PieceType c, int turn_needed, int threads_n) {
+        if (a > b) std::swap(a, b);
+        std::string stem = std::string("K") + pt_char(a) + pt_char(b) + "_K" + pt_char(c);
+        fs::path p = dir / (stem + ".mmw5");
+        std::FILE* f = std::fopen(p.string().c_str(), "rb");
+        if (!f) { std::fprintf(stderr, "Missing 5pc dep %s\n", p.string().c_str()); std::abort(); }
+        if (std::fread(&h, 1, sizeof(h), f) != sizeof(h)) std::abort();
+        if (std::memcmp(h.magic, "MMW5414\0", 8) != 0 || h.version != 1 || (h.flags & W5_IS_4V1)) std::abort();
+
+        std::vector<uint64_t> offsets(h.num_blocks + 1);
+        if (std::fread(offsets.data(), sizeof(uint64_t), offsets.size(), f) != offsets.size()) std::abort();
+        uint64_t pay0 = sizeof(Mmw5Header) + offsets.size() * sizeof(uint64_t);
+
+        has_y = (h.flags & W5_HAS_Y_SYM) != 0;
+        same_ab = (h.flags & W5_SAME_AB) != 0;
+        pt_a = static_cast<PieceType>(h.pt_a);
+        pt_b = static_cast<PieceType>(h.pt_b);
+        pt_c = static_cast<PieceType>(h.pt_c);
+        need_turn = turn_needed;
+
+        dims[0] = 2; dims[1] = h.wk_count;
+        if (same_ab) {
+            dims[2] = (pt_a == PT_P) ? PAIR72_N : PAIR90_N;
+            dims[3] = (pt_c == PT_P) ? PAWN_N : S;
+            dims[4] = S;
+        } else {
+            dims[2] = (pt_a == PT_P) ? PAWN_N : S;
+            dims[3] = (pt_b == PT_P) ? PAWN_N : S;
+            dims[4] = (pt_c == PT_P) ? PAWN_N : S;
+            dims[5] = S;
+        }
+
+        half_n = h.num_states / 2;
+        if ((half_n & 1ULL) != 0) std::abort();
+        uint64_t lo = uint64_t(turn_needed) * half_n;
+        uint64_t hi = lo + half_n;
+        uint32_t bl_first = static_cast<uint32_t>(lo >> h.block_shift);
+        uint32_t bl_last = static_cast<uint32_t>((hi - 1) >> h.block_shift);
+
+        uint64_t sub_off0 = offsets[bl_first];
+        uint64_t sub_len = offsets[bl_last + 1] - sub_off0;
+        std::vector<uint8_t> sub_pay(sub_len);
+        if (sub_len > 0) {
+            std::fseek(f, static_cast<long long>(pay0 + sub_off0), SEEK_SET);
+            if (std::fread(sub_pay.data(), 1, sub_len, f) != sub_len) std::abort();
+        }
+        std::fclose(f);
+
+        wdl_nib.assign((half_n + 1) / 2, 0);
+        static const uint8_t k3_map[3] = {W4_LOSS, W4_DRAW, W4_WIN};
+        static const uint8_t k5_map[5] = {W4_LOSS, W4_BLOSS, W4_DRAW, W4_CWIN, W4_WIN};
+        const uint8_t* cmap = (h.num_classes == 3) ? k3_map : k5_map;
+
+        std::atomic<uint32_t> next_bl{bl_first};
+        int nt = std::max(1, std::min<int>(threads_n, static_cast<int>(bl_last - bl_first + 1)));
+        std::vector<std::thread> ths;
+        for (int t = 0; t < nt; ++t) {
+            ths.emplace_back([&]() {
+                while (true) {
+                    uint32_t bl = next_bl.fetch_add(1);
+                    if (bl > bl_last) break;
+                    uint64_t s0 = uint64_t(bl) << h.block_shift;
+                    uint64_t cnt = std::min<uint64_t>(uint64_t(1) << h.block_shift, h.num_states - s0);
+                    uint64_t c_rel = offsets[bl] - sub_off0;
+                    uint64_t c_sz = offsets[bl + 1] - offsets[bl];
+                    auto dec = decode_w5_block(sub_pay.data() + c_rel, c_sz, cnt, h.num_classes);
+                    uint64_t i_start = (s0 < lo) ? (lo - s0) : 0;
+                    uint64_t i_end = (s0 + cnt > hi) ? (hi - s0) : cnt;
+                    uint64_t base_loc = (s0 + i_start) - lo;
+                    uint64_t nloc = i_end - i_start;
+                    // Both base_loc and nloc are even since half_n and 1<<block_shift are even!
+                    for (uint64_t k = 0; k + 1 < nloc; k += 2) {
+                        uint8_t c0 = dec[i_start + k], c1 = dec[i_start + k + 1];
+                        uint8_t v0 = (c0 < h.num_classes) ? cmap[c0] : W4_INV;
+                        uint8_t v1 = (c1 < h.num_classes) ? cmap[c1] : W4_INV;
+                        wdl_nib[(base_loc + k) >> 1] = static_cast<uint8_t>(v0 | (v1 << 4));
+                    }
+                    if (nloc & 1ULL) {
+                        uint64_t k = nloc - 1;
+                        uint8_t c0 = dec[i_start + k];
+                        uint8_t v0 = (c0 < h.num_classes) ? cmap[c0] : W4_INV;
+                        wdl_nib[(base_loc + k) >> 1] = v0;
+                    }
+                }
+            });
+        }
+        for (auto& th : ths) th.join();
+        loaded = true;
+    }
+
+    inline uint8_t lookup(int wk, int p1, int p2, int cs, int bk) const {
+        if ((wk % COLS) >= HALF_COLS) { wk = FLIP_X[wk]; p1 = FLIP_X[p1]; p2 = FLIP_X[p2]; cs = FLIP_X[cs]; bk = FLIP_X[bk]; }
+        if (has_y && (wk / COLS) >= HALF_ROWS) { wk = FLIP_Y[wk]; p1 = FLIP_Y[p1]; p2 = FLIP_Y[p2]; cs = FLIP_Y[cs]; bk = FLIP_Y[bk]; }
+        int wk_id = has_y ? QUAD_ID[wk] : HALF_ID[wk];
+        int coords[6]{};
+        coords[0] = need_turn;
+        coords[1] = wk_id;
+        if (same_ab) {
+            coords[2] = (pt_a == PT_P) ? PAIR72_IDX[p1 - WP_MIN][p2 - WP_MIN] : PAIR90_IDX[p1][p2];
+            coords[3] = cs;
+            coords[4] = bk;
+        } else {
+            coords[2] = (pt_a == PT_P) ? (p1 - WP_MIN) : p1;
+            coords[3] = (pt_b == PT_P) ? (p2 - WP_MIN) : p2;
+            coords[4] = cs;
+            coords[5] = bk;
+        }
+        uint64_t loc = coords[h.axis_perm[0]];
+        for (int i = 1; i < h.n_axes - 1; ++i) {
+            int ax = h.axis_perm[i];
+            loc = loc * dims[ax] + coords[ax];
+        }
+        return (wdl_nib[loc >> 1] >> ((loc & 1ULL) << 2)) & 0x0Fu;
+    }
+};
+
 // Gather `cnt` elements starting at linear permuted index `s0` straight from `state[]` using zero-div odometer!
 void gather_permuted_block(
     const std::vector<uint8_t>& state,
@@ -677,10 +869,10 @@ void gather_permuted_block(
     }
 }
 
-void compress_and_save_w5(
+void compress_and_save_w5_strided(
     const fs::path& out_path,
     uint32_t flags, PieceType a, PieceType b, PieceType c,
-    uint8_t wk_count, const int dims[6], int n_axes,
+    uint8_t wk_count, const int dims[6], const uint64_t strides[6], int n_axes,
     const std::vector<uint8_t>& state, uint64_t legal_states, bool has_cwin_or_bloss, int threads_n)
 {
     auto t0 = std::chrono::steady_clock::now();
@@ -694,9 +886,6 @@ void compress_and_save_w5(
     }
 
     uint64_t n = state.size();
-    uint64_t strides[6]{};
-    strides[n_axes - 1] = 1;
-    for (int ax = n_axes - 2; ax >= 0; --ax) strides[ax] = strides[ax + 1] * dims[ax + 1];
 
     // Candidate spatial axis permutations (up to 12 key orderings)
     std::vector<std::array<uint8_t, 5>> cands;
@@ -861,6 +1050,18 @@ void compress_and_save_w5(
     std::printf("     compressed %.3f MB (%.4f b/pos, K=%d) in %.2fs\n",
                 file_sz / 1048576.0, (file_sz * 8.0) / std::max<uint64_t>(1, legal_states), K, cs);
     std::fflush(stdout);
+}
+
+void compress_and_save_w5(
+    const fs::path& out_path,
+    uint32_t flags, PieceType a, PieceType b, PieceType c,
+    uint8_t wk_count, const int dims[6], int n_axes,
+    const std::vector<uint8_t>& state, uint64_t legal_states, bool has_cwin_or_bloss, int threads_n)
+{
+    uint64_t strides[6]{};
+    strides[n_axes - 1] = 1;
+    for (int ax = n_axes - 2; ax >= 0; --ax) strides[ax] = strides[ax + 1] * dims[ax + 1];
+    compress_and_save_w5_strided(out_path, flags, a, b, c, wk_count, dims, strides, n_axes, state, legal_states, has_cwin_or_bloss, threads_n);
 }
 
 bool verify_w5_header_quick(const fs::path& p) {
@@ -1956,6 +2157,1005 @@ struct Solver4v1 {
 };
 
 // =========================================================================
+// 3-vs-2 Pawn Solver: White (K + A + B) vs Black (K + C), at least one P
+// Solved bottom-up via progress-ordered rank-tuple slices + DepTable5.
+// =========================================================================
+struct Solver3v2Pawn {
+    enum LayoutMode { LM_KXP_KY = 0, LM_KXY_KP = 1, LM_KPP_KY = 2, LM_KXP_KP = 3, LM_KPP_KP = 4 };
+
+    PieceType pt_a, pt_b, pt_c;
+    bool royal_a, royal_c, same_ab, has_wp1, has_wp2, has_bp;
+    LayoutMode lmode;
+    int wk_n = 50, n_axes = 0;
+    int dims[6]{};
+    uint64_t solve_strides[6]{};
+    uint64_t n5 = 0, inner_n = 0, half_inner = 0, num_cfgs = 0;
+
+    explicit Solver3v2Pawn(PieceType a, PieceType b, PieceType c) : pt_a(a), pt_b(b), pt_c(c) {
+        royal_a = (a == PT_Q);
+        royal_c = (c == PT_Q);
+        same_ab = (a == b);
+        has_wp1 = (a == PT_P);
+        has_wp2 = (b == PT_P);
+        has_bp  = (c == PT_P);
+        wk_n = 50;
+
+        if (!has_wp1 && has_wp2 && !has_bp)      lmode = LM_KXP_KY;
+        else if (!has_wp2 && !has_bp)            { std::abort(); }
+        else if (!has_wp1 && !has_wp2 && has_bp) lmode = LM_KXY_KP;
+        else if (has_wp1 && has_wp2 && !has_bp)  lmode = LM_KPP_KY;
+        else if (!has_wp1 && has_wp2 && has_bp)  lmode = LM_KXP_KP;
+        else                                     lmode = LM_KPP_KP;
+
+        if (same_ab) {
+            n_axes = 5;
+            dims[0] = 2; dims[1] = wk_n;
+            dims[2] = has_wp1 ? PAIR72_N : PAIR90_N;
+            dims[3] = has_bp ? PAWN_N : S;
+            dims[4] = S;
+        } else {
+            n_axes = 6;
+            dims[0] = 2; dims[1] = wk_n;
+            dims[2] = has_wp1 ? PAWN_N : S;
+            dims[3] = has_wp2 ? PAWN_N : S;
+            dims[4] = has_bp ? PAWN_N : S;
+            dims[5] = S;
+        }
+
+        if (lmode == LM_KXP_KY) {
+            num_cfgs = PAWN_N;
+            inner_n = uint64_t(2) * wk_n * S * S * S; // turn, wk, p1, cs, bk
+            solve_strides[5] = 1; solve_strides[4] = S; solve_strides[2] = uint64_t(S) * S;
+            solve_strides[1] = uint64_t(S) * S * S; solve_strides[0] = uint64_t(wk_n) * S * S * S;
+            solve_strides[3] = inner_n;
+        } else if (lmode == LM_KXY_KP) {
+            num_cfgs = PAWN_N;
+            if (same_ab) {
+                inner_n = uint64_t(2) * wk_n * PAIR90_N * S; // turn, wk, pair90, bk
+                solve_strides[4] = 1; solve_strides[2] = S;
+                solve_strides[1] = uint64_t(PAIR90_N) * S;
+                solve_strides[0] = uint64_t(wk_n) * PAIR90_N * S;
+                solve_strides[3] = inner_n;
+            } else {
+                inner_n = uint64_t(2) * wk_n * S * S * S; // turn, wk, p1, p2, bk
+                solve_strides[5] = 1; solve_strides[3] = S; solve_strides[2] = uint64_t(S) * S;
+                solve_strides[1] = uint64_t(S) * S * S;
+                solve_strides[0] = uint64_t(wk_n) * S * S * S;
+                solve_strides[4] = inner_n;
+            }
+        } else if (lmode == LM_KPP_KY) {
+            num_cfgs = PAIR72_N;
+            inner_n = uint64_t(2) * wk_n * S * S; // turn, wk, cs, bk
+            solve_strides[4] = 1; solve_strides[3] = S;
+            solve_strides[1] = uint64_t(S) * S;
+            solve_strides[0] = uint64_t(wk_n) * S * S;
+            solve_strides[2] = inner_n;
+        } else if (lmode == LM_KXP_KP) {
+            num_cfgs = uint64_t(PAWN_N) * PAWN_N;
+            inner_n = uint64_t(2) * wk_n * S * S; // turn, wk, p1, bk
+            solve_strides[5] = 1; solve_strides[2] = S;
+            solve_strides[1] = uint64_t(S) * S;
+            solve_strides[0] = uint64_t(wk_n) * S * S;
+            solve_strides[4] = inner_n;
+            solve_strides[3] = uint64_t(PAWN_N) * inner_n;
+        } else { // LM_KPP_KP
+            num_cfgs = uint64_t(PAIR72_N) * PAWN_N;
+            inner_n = uint64_t(2) * wk_n * S; // turn, wk, bk
+            solve_strides[4] = 1;
+            solve_strides[1] = S;
+            solve_strides[0] = uint64_t(wk_n) * S;
+            solve_strides[3] = inner_n;
+            solve_strides[2] = uint64_t(PAWN_N) * inner_n;
+        }
+        half_inner = inner_n / 2;
+        n5 = num_cfgs * inner_n;
+    }
+
+    inline uint64_t encode(int wk, int p1, int p2, int cs, int bk, int turn) const {
+        if ((wk % COLS) >= HALF_COLS) { wk = FLIP_X[wk]; p1 = FLIP_X[p1]; p2 = FLIP_X[p2]; cs = FLIP_X[cs]; bk = FLIP_X[bk]; }
+        int wk_id = HALF_ID[wk];
+        uint64_t cfg = 0, in = 0;
+        if (lmode == LM_KXP_KY) {
+            cfg = static_cast<uint64_t>(p2 - WP_MIN);
+            in = (((uint64_t(wk_id) * S + p1) * S + cs) * S) + bk;
+        } else if (lmode == LM_KXY_KP) {
+            cfg = static_cast<uint64_t>(cs);
+            if (same_ab) in = ((uint64_t(wk_id) * PAIR90_N + PAIR90_IDX[p1][p2]) * S) + bk;
+            else         in = (((uint64_t(wk_id) * S + p1) * S + p2) * S) + bk;
+        } else if (lmode == LM_KPP_KY) {
+            cfg = static_cast<uint64_t>(PAIR72_IDX[p1 - WP_MIN][p2 - WP_MIN]);
+            in = ((uint64_t(wk_id) * S + cs) * S) + bk;
+        } else if (lmode == LM_KXP_KP) {
+            cfg = uint64_t(p2 - WP_MIN) * PAWN_N + cs;
+            in = ((uint64_t(wk_id) * S + p1) * S) + bk;
+        } else {
+            cfg = uint64_t(PAIR72_IDX[p1 - WP_MIN][p2 - WP_MIN]) * PAWN_N + cs;
+            in = uint64_t(wk_id) * S + bk;
+        }
+        return cfg * inner_n + uint64_t(turn) * half_inner + in;
+    }
+
+    inline void decode(uint64_t idx, int& wk, int& p1, int& p2, int& cs, int& bk, int& turn) const {
+        uint64_t cfg = idx / inner_n;
+        uint64_t l = idx - cfg * inner_n;
+        turn = (l >= half_inner) ? 1 : 0;
+        if (turn) l -= half_inner;
+        bk = static_cast<int>(l % S); l /= S;
+
+        if (lmode == LM_KXP_KY) {
+            cs = static_cast<int>(l % S); l /= S;
+            p1 = static_cast<int>(l % S); l /= S;
+            wk = HALF_SQ[l];
+            p2 = static_cast<int>(cfg) + WP_MIN;
+        } else if (lmode == LM_KXY_KP) {
+            cs = static_cast<int>(cfg);
+            if (same_ab) {
+                int pc = static_cast<int>(l % PAIR90_N); l /= PAIR90_N;
+                p1 = PAIR90_A[pc]; p2 = PAIR90_B[pc];
+            } else {
+                p2 = static_cast<int>(l % S); l /= S;
+                p1 = static_cast<int>(l % S); l /= S;
+            }
+            wk = HALF_SQ[l];
+        } else if (lmode == LM_KPP_KY) {
+            cs = static_cast<int>(l % S); l /= S;
+            wk = HALF_SQ[l];
+            int pc = static_cast<int>(cfg);
+            p1 = PAIR72_A[pc] + WP_MIN; p2 = PAIR72_B[pc] + WP_MIN;
+        } else if (lmode == LM_KXP_KP) {
+            p1 = static_cast<int>(l % S); l /= S;
+            wk = HALF_SQ[l];
+            cs = static_cast<int>(cfg % PAWN_N);
+            p2 = static_cast<int>(cfg / PAWN_N) + WP_MIN;
+        } else {
+            wk = HALF_SQ[l];
+            cs = static_cast<int>(cfg % PAWN_N);
+            int pc = static_cast<int>(cfg / PAWN_N);
+            p1 = PAIR72_A[pc] + WP_MIN; p2 = PAIR72_B[pc] + WP_MIN;
+        }
+    }
+
+    inline int cfg_prog(uint64_t cfg) const {
+        if (lmode == LM_KXP_KY) {
+            return (int(cfg) + WP_MIN) / COLS - 2;
+        } else if (lmode == LM_KXY_KP) {
+            return 7 - (int(cfg) / COLS);
+        } else if (lmode == LM_KPP_KY) {
+            int p1 = PAIR72_A[cfg] + WP_MIN, p2 = PAIR72_B[cfg] + WP_MIN;
+            return (p1 / COLS - 2) + (p2 / COLS - 2);
+        } else if (lmode == LM_KXP_KP) {
+            int p2 = int(cfg / PAWN_N) + WP_MIN, cs = int(cfg % PAWN_N);
+            return (p2 / COLS - 2) + (7 - cs / COLS);
+        } else {
+            int pc = int(cfg / PAWN_N), cs = int(cfg % PAWN_N);
+            int p1 = PAIR72_A[pc] + WP_MIN, p2 = PAIR72_B[pc] + WP_MIN;
+            return (p1 / COLS - 2) + (p2 / COLS - 2) + (7 - cs / COLS);
+        }
+    }
+
+    inline bool w_k_pow(int wk, int p1) const { return royal_a && !on_rank0(wk) && on_rank0(p1); }
+    inline bool w_q_pow(int wk, int p1) const { return royal_a && !on_rank0(p1) && on_rank0(wk); }
+    inline bool b_k_pow(int bk, int cs) const { return royal_c && !on_rank9(bk) && on_rank9(cs); }
+    inline bool b_q_pow(int bk, int cs) const { return royal_c && !on_rank9(cs) && on_rank9(bk); }
+
+    inline bool black_in_check(int wk, int p1, int p2, int cs, int bk) const {
+        if (royal_c) return false;
+        if (royal_a) {
+            return piece_attacks(PT_K, wk, bk, w_k_pow(wk, p1), p1, p2, cs) ||
+                   piece_attacks(PT_Q, p1, bk, w_q_pow(wk, p1), wk, p2, cs) ||
+                   piece_attacks_side(pt_b, WHITE, p2, bk, false, wk, p1, cs);
+        }
+        return K_ADJ[wk][bk] ||
+               piece_attacks_side(pt_a, WHITE, p1, bk, false, wk, p2, cs) ||
+               piece_attacks_side(pt_b, WHITE, p2, bk, false, wk, p1, cs);
+    }
+
+    inline bool white_in_check(int wk, int p1, int p2, int cs, int bk) const {
+        if (royal_a) return false;
+        if (royal_c) {
+            return piece_attacks(PT_K, bk, wk, b_k_pow(bk, cs), cs, p1, p2) ||
+                   piece_attacks(PT_Q, cs, wk, b_q_pow(bk, cs), bk, p1, p2);
+        }
+        return K_ADJ[bk][wk] || piece_attacks_side(pt_c, BLACK, cs, wk, false, bk, p1, p2);
+    }
+
+    static inline uint8_t probe_2v2(const DepTable4& tb, PieceType wpt, PieceType bpt, int wk, int wa, int bk, int bb, int turn) {
+        if (wpt <= bpt) return tb.lookup_2v2(wk, wa, bk, bb, turn);
+        return tb.lookup_2v2(FLIP_Y[bk], FLIP_Y[bb], FLIP_Y[wk], FLIP_Y[wa], 1 - turn);
+    }
+
+    static inline uint8_t st_to_w4(uint8_t raw_st) {
+        switch (raw_st & ST_MASK) {
+            case ST_LOSS:  return W4_LOSS;
+            case ST_BLOSS: return W4_BLOSS;
+            case ST_UNK:   return W4_DRAW;
+            case ST_CWIN:  return W4_CWIN;
+            case ST_WIN:   return W4_WIN;
+            default: std::abort();
+        }
+    }
+
+    void solve_and_save(const fs::path& tb_dir, const fs::path& out_path, int threads_n) {
+        auto t0 = std::chrono::steady_clock::now();
+        std::string stem = std::string("K") + pt_char(pt_a) + pt_char(pt_b) + "_K" + pt_char(pt_c);
+        std::printf("[5pc 3v2P] Loading 4pc deps for %s (%llu states, %llu cfgs)...\n",
+                    stem.c_str(), (unsigned long long)n5, (unsigned long long)num_cfgs);
+        std::fflush(stdout);
+
+        // On-demand 4pc cache keyed by (x <= y)
+        std::array<std::array<DepTable4, 9>, 9> dep3v1_cache{};
+        std::array<std::array<bool, 9>, 9> dep3v1_ok{};
+        auto get_3v1 = [&](PieceType x, PieceType y) -> const DepTable4& {
+            if (x > y) std::swap(x, y);
+            if (!dep3v1_ok[x][y]) {
+                dep3v1_cache[x][y].load(tb_dir, true, x, y);
+                dep3v1_ok[x][y] = true;
+            }
+            return dep3v1_cache[x][y];
+        };
+        std::array<std::array<DepTable4, 9>, 9> dep2v2_cache{};
+        std::array<std::array<bool, 9>, 9> dep2v2_ok{};
+        auto get_2v2 = [&](PieceType x, PieceType y) -> const DepTable4& {
+            if (x > y) std::swap(x, y);
+            if (!dep2v2_ok[x][y]) {
+                dep2v2_cache[x][y].load(tb_dir, false, x, y);
+                dep2v2_ok[x][y] = true;
+            }
+            return dep2v2_cache[x][y];
+        };
+
+        // Preload base 4pc tables + pawn capture-promotion 4pc tables
+        const DepTable4* dep3v1_ab = &get_3v1(pt_a, pt_b);
+        const DepTable4* dep2v2_bc = &get_2v2(pt_b, pt_c);
+        const DepTable4* dep2v2_ac = same_ab ? dep2v2_bc : &get_2v2(pt_a, pt_c);
+        const DepTable4* dep3v1_wprom[9]{};
+        if (has_wp2) {
+            for (PieceType pp : FINAL_PROM_TYPES) dep3v1_wprom[pp] = &get_3v1(pt_a, pp);
+        }
+        const DepTable4* dep2v2_bprom_a[9]{};
+        const DepTable4* dep2v2_bprom_b[9]{};
+        if (has_bp) {
+            for (PieceType pp : FINAL_PROM_TYPES) {
+                dep2v2_bprom_b[pp] = &get_2v2(pt_b, pp);
+                dep2v2_bprom_a[pp] = (pt_a == pt_b) ? dep2v2_bprom_b[pp] : &get_2v2(pt_a, pp);
+            }
+        }
+
+        // Lazy 5pc promotion target tables (streamed one-turn-only per needed rank window)
+        DepTable5 w_prom_tb[9]{}; // need_turn = BLACK (1)
+        DepTable5 b_prom_tb[9]{}; // need_turn = WHITE (0)
+
+        std::vector<uint8_t> state(n5, ST_INV);
+
+        // Partition configs into progress slices (max_prog down to 0)
+        int max_prog = 0;
+        for (uint64_t cfg = 0; cfg < num_cfgs; ++cfg) max_prog = std::max(max_prog, cfg_prog(cfg));
+        std::vector<std::vector<uint64_t>> prog_cfgs(max_prog + 1);
+        for (uint64_t cfg = 0; cfg < num_cfgs; ++cfg) prog_cfgs[cfg_prog(cfg)].push_back(cfg);
+
+        // Precompute per-slice promotion needs so each DepTable5 is loaded at most once and freed ASAP
+        struct PromNeed { bool w_terr = false, w_final = false, b_terr = false, b_final = false; };
+        std::vector<PromNeed> s_need(max_prog + 1);
+        for (int pr = max_prog; pr >= 0; --pr) {
+            for (uint64_t cfg : prog_cfgs[pr]) {
+                int r1 = -1, r2 = -1, rb = -1;
+                if (lmode == LM_KXP_KY) { r2 = (int(cfg) + WP_MIN) / COLS; }
+                else if (lmode == LM_KXY_KP) { rb = int(cfg) / COLS; }
+                else if (lmode == LM_KPP_KY) { r1 = (PAIR72_A[cfg] + WP_MIN) / COLS; r2 = (PAIR72_B[cfg] + WP_MIN) / COLS; }
+                else if (lmode == LM_KXP_KP) { r2 = int(cfg / PAWN_N + WP_MIN) / COLS; rb = int(cfg % PAWN_N) / COLS; }
+                else { int pc = int(cfg / PAWN_N); r1 = (PAIR72_A[pc] + WP_MIN) / COLS; r2 = (PAIR72_B[pc] + WP_MIN) / COLS; rb = int(cfg % PAWN_N) / COLS; }
+                if (r1 == 8 || r2 == 8) s_need[pr].w_final = true;
+                if ((r1 >= 5 && r1 <= 8) || (r2 >= 5 && r2 <= 8)) s_need[pr].w_terr = true;
+                if (rb == 1) s_need[pr].b_final = true;
+                if (rb >= 1 && rb <= 4) s_need[pr].b_terr = true;
+            }
+        }
+        std::vector<PromNeed> fut_need(max_prog + 1);
+        for (int pr = 0; pr <= max_prog; ++pr) {
+            PromNeed acc = s_need[pr];
+            if (pr > 0) {
+                acc.w_terr  = acc.w_terr  || fut_need[pr - 1].w_terr;
+                acc.w_final = acc.w_final || fut_need[pr - 1].w_final;
+                acc.b_terr  = acc.b_terr  || fut_need[pr - 1].b_terr;
+                acc.b_final = acc.b_final || fut_need[pr - 1].b_final;
+            }
+            fut_need[pr] = acc;
+        }
+
+        // Helper: evaluate ALL zeroing moves (all captures + all pawn pushes & push-promotions)
+        auto eval_zeroing = [&](int wk, int p1, int p2, int cs, int bk, int turn, auto&& on_ov) {
+            uint8_t land = 0;
+            uint8_t pmv[4];
+            int pcnt = 0;
+
+            auto probe_w3v1_prom = [&](PieceType pp, int other_sq, int dest, int opp_k) {
+                const DepTable4& tb = *dep3v1_wprom[pp];
+                if (pt_a <= pp) on_ov(tb.lookup_3v1(wk, other_sq, dest, opp_k, BLACK));
+                else            on_ov(tb.lookup_3v1(wk, dest, other_sq, opp_k, BLACK));
+            };
+            auto probe_w5_prom = [&](PieceType pp, int other_sq, int dest) {
+                const DepTable5& tb = w_prom_tb[pp];
+                if (pt_a <= pp) on_ov(tb.lookup(wk, other_sq, dest, cs, bk));
+                else            on_ov(tb.lookup(wk, dest, other_sq, cs, bk));
+            };
+            auto do_wpawn_push_and_cap = [&](int psq, int other_sq, bool other_is_q) {
+                // Mid-attacked helper when moving pawn is lifted (4 pieces remain: wk, other_sq, cs, bk)
+                bool bkp = b_k_pow(bk, cs), bqp = b_q_pow(bk, cs);
+                auto mid_atk = [&](int f1) {
+                    return piece_attacks(PT_K, bk, f1, bkp, wk, other_sq, cs) ||
+                           piece_attacks_side(pt_c, BLACK, cs, f1, bqp, wk, other_sq, bk);
+                };
+                gen_pawn_pushes_5(psq, WHITE, wk, other_sq, cs, bk, mid_atk, pmv, pcnt);
+                for (int k = 0; k < pcnt; ++k) {
+                    int nsq = pmv[k];
+                    int np1 = (psq == p1) ? nsq : p1;
+                    int np2 = (psq == p2) ? nsq : p2;
+                    if (white_in_check(wk, np1, np2, cs, bk)) continue;
+                    // Stay P
+                    on_ov(st_to_w4(state[encode(wk, np1, np2, cs, bk, BLACK)]));
+                    // Optional promotion in White enemy territory
+                    if (in_enemy_terr(nsq, WHITE)) {
+                        if (on_rank9(nsq)) {
+                            for (PieceType pp : FINAL_PROM_TYPES) probe_w5_prom(pp, other_sq, nsq);
+                        } else {
+                            for (PieceType pp : TERR_PROM_TYPES) probe_w5_prom(pp, other_sq, nsq);
+                        }
+                    }
+                }
+                // Diagonal captures
+                int px = psq % COLS, py = psq / COLS;
+                if (py < ROWS - 1) {
+                    for (int dx : {-1, 1}) {
+                        int nx = px + dx;
+                        if (nx < 0 || nx >= COLS) continue;
+                        int csq = (py + 1) * COLS + nx;
+                        if (csq == cs) {
+                            if (royal_a || !K_ADJ[bk][wk]) {
+                                int np1 = (psq == p1) ? csq : p1;
+                                int np2 = (psq == p2) ? csq : p2;
+                                on_ov(dep3v1_ab->lookup_3v1(wk, np1, np2, bk, BLACK));
+                                if (in_enemy_terr(csq, WHITE)) {
+                                    if (on_rank9(csq)) {
+                                        for (PieceType pp : FINAL_PROM_TYPES) probe_w3v1_prom(pp, other_sq, csq, bk);
+                                    } else {
+                                        for (PieceType pp : TERR_PROM_TYPES) probe_w3v1_prom(pp, other_sq, csq, bk);
+                                    }
+                                }
+                            }
+                        } else if (royal_c && csq == bk) {
+                            if (royal_a || !K_ADJ[cs][wk]) {
+                                int np1 = (psq == p1) ? csq : p1;
+                                int np2 = (psq == p2) ? csq : p2;
+                                on_ov(dep3v1_ab->lookup_3v1(wk, np1, np2, cs, BLACK));
+                                if (in_enemy_terr(csq, WHITE)) {
+                                    if (on_rank9(csq)) {
+                                        for (PieceType pp : FINAL_PROM_TYPES) probe_w3v1_prom(pp, other_sq, csq, cs);
+                                    } else {
+                                        for (PieceType pp : TERR_PROM_TYPES) probe_w3v1_prom(pp, other_sq, csq, cs);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            if (turn == WHITE) {
+                bool wkp = w_k_pow(wk, p1), wqp = w_q_pow(wk, p1);
+                if (piece_capture_dest(PT_K, wk, cs, wkp, p1, p2, bk, land)) {
+                    if (royal_a || !K_ADJ[bk][land]) on_ov(dep3v1_ab->lookup_3v1(land, p1, p2, bk, BLACK));
+                }
+                if (!has_wp1) {
+                    if (piece_capture_dest(pt_a, p1, cs, wqp, wk, p2, bk, land)) {
+                        if (royal_a || !K_ADJ[bk][wk]) on_ov(dep3v1_ab->lookup_3v1(wk, land, p2, bk, BLACK));
+                    }
+                } else {
+                    do_wpawn_push_and_cap(p1, p2, false);
+                }
+                if (!has_wp2) {
+                    if (piece_capture_dest(pt_b, p2, cs, false, wk, p1, bk, land)) {
+                        if (royal_a || !K_ADJ[bk][wk]) on_ov(dep3v1_ab->lookup_3v1(wk, p1, land, bk, BLACK));
+                    }
+                } else {
+                    do_wpawn_push_and_cap(p2, p1, royal_a);
+                }
+                if (royal_c) {
+                    if (piece_capture_dest(PT_K, wk, bk, wkp, p1, p2, cs, land)) {
+                        if (royal_a || !K_ADJ[cs][land]) on_ov(dep3v1_ab->lookup_3v1(land, p1, p2, cs, BLACK));
+                    }
+                    if (!has_wp1) {
+                        if (piece_capture_dest(pt_a, p1, bk, wqp, wk, p2, cs, land)) {
+                            if (royal_a || !K_ADJ[cs][wk]) on_ov(dep3v1_ab->lookup_3v1(wk, land, p2, cs, BLACK));
+                        }
+                    }
+                    if (!has_wp2) {
+                        if (piece_capture_dest(pt_b, p2, bk, false, wk, p1, cs, land)) {
+                            if (royal_a || !K_ADJ[cs][wk]) on_ov(dep3v1_ab->lookup_3v1(wk, p1, land, cs, BLACK));
+                        }
+                    }
+                }
+            } else {
+                bool wkp = w_k_pow(wk, p1), wqp = w_q_pow(wk, p1);
+                bool bkp = b_k_pow(bk, cs), bqp = b_q_pow(bk, cs);
+                // BK captures p1, p2, wk
+                if (piece_capture_dest(PT_K, bk, p1, bkp, wk, p2, cs, land)) {
+                    bool ok = royal_c || !(K_ADJ[wk][land] || piece_attacks_side(pt_b, WHITE, p2, land, false, wk, cs));
+                    if (ok) on_ov(probe_2v2(*dep2v2_bc, pt_b, pt_c, wk, p2, land, cs, WHITE));
+                }
+                if (piece_capture_dest(PT_K, bk, p2, bkp, wk, p1, cs, land)) {
+                    bool ok = royal_c || !(piece_attacks(PT_K, wk, land, wkp, p1, cs) ||
+                                           piece_attacks_side(pt_a, WHITE, p1, land, wqp, wk, cs));
+                    if (ok) on_ov(probe_2v2(*dep2v2_ac, pt_a, pt_c, wk, p1, land, cs, WHITE));
+                }
+                if (royal_a && piece_capture_dest(PT_K, bk, wk, bkp, p1, p2, cs, land)) {
+                    bool ok = royal_c || !(K_ADJ[p1][land] || piece_attacks_side(pt_b, WHITE, p2, land, false, p1, cs));
+                    if (ok) on_ov(probe_2v2(*dep2v2_bc, pt_b, pt_c, p1, p2, land, cs, WHITE));
+                }
+
+                if (!has_bp) {
+                    if (piece_capture_dest(pt_c, cs, p1, bqp, wk, p2, bk, land)) {
+                        bool ok = royal_c || !(K_ADJ[wk][bk] || piece_attacks_side(pt_b, WHITE, p2, bk, false, wk, land));
+                        if (ok) on_ov(probe_2v2(*dep2v2_bc, pt_b, pt_c, wk, p2, bk, land, WHITE));
+                    }
+                    if (piece_capture_dest(pt_c, cs, p2, bqp, wk, p1, bk, land)) {
+                        bool ok = royal_c || !(piece_attacks(PT_K, wk, bk, wkp, p1, land) ||
+                                               piece_attacks_side(pt_a, WHITE, p1, bk, wqp, wk, land));
+                        if (ok) on_ov(probe_2v2(*dep2v2_ac, pt_a, pt_c, wk, p1, bk, land, WHITE));
+                    }
+                    if (royal_a && piece_capture_dest(pt_c, cs, wk, bqp, p1, p2, bk, land)) {
+                        bool ok = royal_c || !(K_ADJ[p1][bk] || piece_attacks_side(pt_b, WHITE, p2, bk, false, p1, land));
+                        if (ok) on_ov(probe_2v2(*dep2v2_bc, pt_b, pt_c, p1, p2, bk, land, WHITE));
+                    }
+                } else {
+                    // Black Pawn cs pushes & promotions + diagonal captures
+                    auto mid_atk_b = [&](int f1) {
+                        if (royal_a) {
+                            return piece_attacks(PT_K, wk, f1, wkp, p1, p2, bk) ||
+                                   piece_attacks(PT_Q, p1, f1, wqp, wk, p2, bk) ||
+                                   piece_attacks_side(pt_b, WHITE, p2, f1, false, wk, p1, bk);
+                        }
+                        return K_ADJ[wk][f1] ||
+                               piece_attacks_side(pt_a, WHITE, p1, f1, false, wk, p2, bk) ||
+                               piece_attacks_side(pt_b, WHITE, p2, f1, false, wk, p1, bk);
+                    };
+                    gen_pawn_pushes_5(cs, BLACK, wk, p1, p2, bk, mid_atk_b, pmv, pcnt);
+                    for (int k = 0; k < pcnt; ++k) {
+                        int ncs = pmv[k];
+                        if (black_in_check(wk, p1, p2, ncs, bk)) continue;
+                        on_ov(st_to_w4(state[encode(wk, p1, p2, ncs, bk, WHITE)]));
+                        if (in_enemy_terr(ncs, BLACK)) {
+                            if (on_rank0(ncs)) {
+                                for (PieceType pp : FINAL_PROM_TYPES) on_ov(b_prom_tb[pp].lookup(wk, p1, p2, ncs, bk));
+                            } else {
+                                for (PieceType pp : TERR_PROM_TYPES) on_ov(b_prom_tb[pp].lookup(wk, p1, p2, ncs, bk));
+                            }
+                        }
+                    }
+                    int px = cs % COLS, py = cs / COLS;
+                    if (py > 0) {
+                        for (int dx : {-1, 1}) {
+                            int nx = px + dx;
+                            if (nx < 0 || nx >= COLS) continue;
+                            int csq = (py - 1) * COLS + nx;
+                            if (csq == p1) {
+                                if (!(K_ADJ[wk][bk] || piece_attacks_side(pt_b, WHITE, p2, bk, false, wk, csq))) {
+                                    on_ov(probe_2v2(*dep2v2_bc, pt_b, PT_P, wk, p2, bk, csq, WHITE));
+                                    if (in_enemy_terr(csq, BLACK)) {
+                                        if (on_rank0(csq)) {
+                                            for (PieceType pp : FINAL_PROM_TYPES) on_ov(probe_2v2(*dep2v2_bprom_b[pp], pt_b, pp, wk, p2, bk, csq, WHITE));
+                                        } else {
+                                            for (PieceType pp : TERR_PROM_TYPES) on_ov(probe_2v2(*dep2v2_bprom_b[pp], pt_b, pp, wk, p2, bk, csq, WHITE));
+                                        }
+                                    }
+                                }
+                            } else if (csq == p2) {
+                                if (!(piece_attacks(PT_K, wk, bk, wkp, p1, csq) || piece_attacks_side(pt_a, WHITE, p1, bk, wqp, wk, csq))) {
+                                    on_ov(probe_2v2(*dep2v2_ac, pt_a, PT_P, wk, p1, bk, csq, WHITE));
+                                    if (in_enemy_terr(csq, BLACK)) {
+                                        if (on_rank0(csq)) {
+                                            for (PieceType pp : FINAL_PROM_TYPES) on_ov(probe_2v2(*dep2v2_bprom_a[pp], pt_a, pp, wk, p1, bk, csq, WHITE));
+                                        } else {
+                                            for (PieceType pp : TERR_PROM_TYPES) on_ov(probe_2v2(*dep2v2_bprom_a[pp], pt_a, pp, wk, p1, bk, csq, WHITE));
+                                        }
+                                    }
+                                }
+                            } else if (royal_a && csq == wk) {
+                                if (!(K_ADJ[p1][bk] || piece_attacks_side(pt_b, WHITE, p2, bk, false, p1, csq))) {
+                                    on_ov(probe_2v2(*dep2v2_bc, pt_b, PT_P, p1, p2, bk, csq, WHITE));
+                                    if (in_enemy_terr(csq, BLACK)) {
+                                        if (on_rank0(csq)) {
+                                            for (PieceType pp : FINAL_PROM_TYPES) on_ov(probe_2v2(*dep2v2_bprom_b[pp], pt_b, pp, p1, p2, bk, csq, WHITE));
+                                        } else {
+                                            for (PieceType pp : TERR_PROM_TYPES) on_ov(probe_2v2(*dep2v2_bprom_b[pp], pt_b, pp, p1, p2, bk, csq, WHITE));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        auto emit_quiet_preds = [&](int wk, int p1, int p2, int cs, int bk, int turn, auto&& fn) {
+            uint8_t mv2[32];
+            int cnt = 0;
+            if (turn == BLACK) {
+                bool wkp = w_k_pow(wk, p1), wqp = w_q_pow(wk, p1);
+                auto emit_wk_in = [&](int cur_wk, int cur_p1, int cur_p2, int cur_cs, int cur_bk) {
+                    bool kp = w_k_pow(cur_wk, cur_p1);
+                    gen_quiet_nonpawn(PT_K, cur_wk, kp, cur_p1, cur_p2, cur_cs, cur_bk, mv2, cnt);
+                    for (int k = 0; k < cnt; ++k) {
+                        int old_wk = mv2[k];
+                        if ((old_wk % COLS) >= HALF_COLS) continue;
+                        if (kp && on_rank0(old_wk) && !K_ADJ[cur_wk][old_wk]) continue;
+                        fn(encode(old_wk, cur_p1, cur_p2, cur_cs, cur_bk, WHITE));
+                    }
+                    if (royal_a && on_rank0(cur_wk) && on_rank0(cur_p1)) {
+                        gen_quiet_nonpawn(PT_K, cur_wk, true, cur_p1, cur_p2, cur_cs, cur_bk, mv2, cnt);
+                        for (int k = 0; k < cnt; ++k) {
+                            int old_wk = mv2[k];
+                            if ((old_wk % COLS) >= HALF_COLS) continue;
+                            if (!on_rank0(old_wk) && !K_ADJ[cur_wk][old_wk]) fn(encode(old_wk, cur_p1, cur_p2, cur_cs, cur_bk, WHITE));
+                        }
+                    }
+                };
+                emit_wk_in(wk, p1, p2, cs, bk);
+                if (royal_a ? ((wk % COLS) <= 3) : ((wk % COLS) == 3)) {
+                    emit_wk_in(FLIP_X[wk], FLIP_X[p1], FLIP_X[p2], FLIP_X[cs], FLIP_X[bk]);
+                }
+
+                if (!has_wp1) {
+                    gen_quiet_nonpawn(pt_a, p1, wqp, wk, p2, cs, bk, mv2, cnt);
+                    for (int k = 0; k < cnt; ++k) {
+                        int old_p1 = mv2[k];
+                        if (wqp && on_rank0(old_p1) && !K_ADJ[p1][old_p1]) continue;
+                        fn(encode(wk, old_p1, p2, cs, bk, WHITE));
+                    }
+                    if (royal_a && on_rank0(p1) && on_rank0(wk)) {
+                        gen_quiet_nonpawn(PT_Q, p1, true, wk, p2, cs, bk, mv2, cnt);
+                        for (int k = 0; k < cnt; ++k) {
+                            int old_p1 = mv2[k];
+                            if (!on_rank0(old_p1) && !K_ADJ[p1][old_p1]) fn(encode(wk, old_p1, p2, cs, bk, WHITE));
+                        }
+                    }
+                }
+                if (!has_wp2) {
+                    gen_quiet_nonpawn(pt_b, p2, false, wk, p1, cs, bk, mv2, cnt);
+                    for (int k = 0; k < cnt; ++k) fn(encode(wk, p1, mv2[k], cs, bk, WHITE));
+                }
+            } else {
+                bool bkp = b_k_pow(bk, cs), bqp = b_q_pow(bk, cs);
+                gen_quiet_nonpawn(PT_K, bk, bkp, wk, p1, p2, cs, mv2, cnt);
+                for (int k = 0; k < cnt; ++k) {
+                    int old_bk = mv2[k];
+                    if (bkp && on_rank9(old_bk) && !K_ADJ[bk][old_bk]) continue;
+                    fn(encode(wk, p1, p2, cs, old_bk, BLACK));
+                }
+                if (royal_c && on_rank9(bk) && on_rank9(cs)) {
+                    gen_quiet_nonpawn(PT_K, bk, true, wk, p1, p2, cs, mv2, cnt);
+                    for (int k = 0; k < cnt; ++k) {
+                        int old_bk = mv2[k];
+                        if (!on_rank9(old_bk) && !K_ADJ[bk][old_bk]) fn(encode(wk, p1, p2, cs, old_bk, BLACK));
+                    }
+                }
+                if (!has_bp) {
+                    gen_quiet_nonpawn(pt_c, cs, bqp, wk, p1, p2, bk, mv2, cnt);
+                    for (int k = 0; k < cnt; ++k) {
+                        int old_cs = mv2[k];
+                        if (bqp && on_rank9(old_cs) && !K_ADJ[cs][old_cs]) continue;
+                        fn(encode(wk, p1, p2, old_cs, bk, BLACK));
+                    }
+                    if (royal_c && on_rank9(cs) && on_rank9(bk)) {
+                        gen_quiet_nonpawn(PT_Q, cs, true, wk, p1, p2, bk, mv2, cnt);
+                        for (int k = 0; k < cnt; ++k) {
+                            int old_cs = mv2[k];
+                            if (!on_rank9(old_cs) && !K_ADJ[cs][old_cs]) fn(encode(wk, p1, p2, old_cs, bk, BLACK));
+                        }
+                    }
+                }
+            }
+        };
+
+        std::vector<int32_t> cfg_base_cid(num_cfgs, -1);
+        std::atomic<uint64_t> legal_cnt{0};
+        std::atomic<uint64_t> counts[6]{};
+        int global_p1_last = 0, global_p2_last = 0;
+
+        for (int pr = max_prog; pr >= 0; --pr) {
+            const auto& cfgs = prog_cfgs[pr];
+            if (cfgs.empty()) continue;
+
+            // Load only needed DepTable5s for this progress slice
+            if (has_wp2) {
+                for (PieceType pp : TERR_PROM_TYPES) {
+                    if (s_need[pr].w_terr && !w_prom_tb[pp].loaded) w_prom_tb[pp].load(tb_dir, pt_a, pp, pt_c, BLACK, threads_n);
+                }
+                for (PieceType pp : FINAL_PROM_TYPES) {
+                    if (pp == PT_B || pp == PT_N || pp == PT_C) continue;
+                    if (s_need[pr].w_final && !w_prom_tb[pp].loaded) w_prom_tb[pp].load(tb_dir, pt_a, pp, pt_c, BLACK, threads_n);
+                }
+            }
+            if (has_bp) {
+                for (PieceType pp : TERR_PROM_TYPES) {
+                    if (s_need[pr].b_terr && !b_prom_tb[pp].loaded) b_prom_tb[pp].load(tb_dir, pt_a, pt_b, pp, WHITE, threads_n);
+                }
+                for (PieceType pp : FINAL_PROM_TYPES) {
+                    if (pp == PT_B || pp == PT_N || pp == PT_C) continue;
+                    if (s_need[pr].b_final && !b_prom_tb[pp].loaded) b_prom_tb[pp].load(tb_dir, pt_a, pt_b, pp, WHITE, threads_n);
+                }
+            }
+
+            // Build per-slice chunks strictly aligned inside each cfg
+            struct SliceChunk { uint64_t c0, c1; };
+            std::vector<SliceChunk> schunks;
+            uint64_t ch_per_cfg = (inner_n + CHUNK_SZ - 1) / CHUNK_SZ;
+            schunks.reserve(cfgs.size() * ch_per_cfg);
+            for (uint64_t cfg : cfgs) {
+                cfg_base_cid[cfg] = static_cast<int32_t>(schunks.size());
+                uint64_t base = cfg * inner_n;
+                for (uint64_t off = 0; off < inner_n; off += CHUNK_SZ) {
+                    schunks.push_back({base + off, base + std::min(inner_n, off + CHUNK_SZ)});
+                }
+            }
+            uint64_t num_sc = schunks.size();
+            std::vector<std::atomic<uint8_t>> chunk_active(num_sc);
+            for (uint64_t c = 0; c < num_sc; ++c) chunk_active[c].store(0, std::memory_order_relaxed);
+
+            auto parallel_slice = [&](const std::function<void(uint64_t c0, uint64_t c1, uint64_t cid)>& fn) {
+                std::atomic<uint64_t> next_c{0};
+                int nt = std::max(1, std::min<int>(threads_n, static_cast<int>(num_sc)));
+                std::vector<std::thread> ths;
+                for (int t = 0; t < nt; ++t) {
+                    ths.emplace_back([&]() {
+                        while (true) {
+                            uint64_t cid = next_c.fetch_add(1);
+                            if (cid >= num_sc) break;
+                            fn(schunks[cid].c0, schunks[cid].c1, cid);
+                        }
+                    });
+                }
+                for (auto& th : ths) th.join();
+            };
+
+            auto pre_cid = [&](uint64_t pre) -> uint64_t {
+                uint64_t pcfg = pre / inner_n;
+                int32_t bc = cfg_base_cid[pcfg];
+                if (bc < 0) std::abort();
+                return uint64_t(bc) + (pre - pcfg * inner_n) / CHUNK_SZ;
+            };
+
+            std::atomic<bool> has_cursed{false};
+
+            // Slice Init Pass
+            parallel_slice([&](uint64_t c0, uint64_t c1, uint64_t cid) {
+                uint8_t mv[32];
+                uint64_t loc_legal = 0;
+                bool loc_cursed = false;
+                uint8_t c_act = 0;
+
+                for (uint64_t idx = c0; idx < c1; ++idx) {
+                    int wk, p1, p2, cs, bk, turn;
+                    decode(idx, wk, p1, p2, cs, bk, turn);
+                    if (wk == p1 || wk == p2 || wk == cs || wk == bk ||
+                        p1 == p2 || p1 == cs || p1 == bk ||
+                        p2 == cs || p2 == bk || cs == bk) continue;
+                    if (turn == WHITE ? black_in_check(wk, p1, p2, cs, bk) : white_in_check(wk, p1, p2, cs, bk)) continue;
+                    ++loc_legal;
+
+                    bool has_win_z = false, has_no_loss_z = false, has_loss_z = false;
+                    eval_zeroing(wk, p1, p2, cs, bk, turn, [&](uint8_t ov) {
+                        if (ov == W4_LOSS) has_win_z = true;
+                        if (ov != W4_WIN) has_no_loss_z = true;
+                        if (ov == W4_BLOSS || ov == W4_CWIN) loc_cursed = true;
+                        if (ov == W4_WIN) has_loss_z = true;
+                    });
+
+                    if (has_win_z) { state[idx] = ST_UNK | F_NEXT; c_act |= CF_NEXT; continue; }
+                    if (has_no_loss_z) { state[idx] = ST_UNK | F_NO_LOSS; continue; }
+
+                    bool has_quiet = false;
+                    int cnt = 0;
+                    if (turn == WHITE) {
+                        bool wkp = w_k_pow(wk, p1), wqp = w_q_pow(wk, p1);
+                        gen_quiet_nonpawn(PT_K, wk, wkp, p1, p2, cs, bk, mv, cnt);
+                        for (int k = 0; k < cnt; ++k) if (!white_in_check(mv[k], p1, p2, cs, bk)) { has_quiet = true; break; }
+                        if (!has_quiet && !has_wp1) {
+                            gen_quiet_nonpawn(pt_a, p1, wqp, wk, p2, cs, bk, mv, cnt);
+                            for (int k = 0; k < cnt; ++k) if (!white_in_check(wk, mv[k], p2, cs, bk)) { has_quiet = true; break; }
+                        }
+                        if (!has_quiet && !has_wp2) {
+                            gen_quiet_nonpawn(pt_b, p2, false, wk, p1, cs, bk, mv, cnt);
+                            for (int k = 0; k < cnt; ++k) if (!white_in_check(wk, p1, mv[k], cs, bk)) { has_quiet = true; break; }
+                        }
+                    } else {
+                        bool bkp = b_k_pow(bk, cs), bqp = b_q_pow(bk, cs);
+                        gen_quiet_nonpawn(PT_K, bk, bkp, wk, p1, p2, cs, mv, cnt);
+                        for (int k = 0; k < cnt; ++k) if (!black_in_check(wk, p1, p2, cs, mv[k])) { has_quiet = true; break; }
+                        if (!has_quiet && !has_bp) {
+                            gen_quiet_nonpawn(pt_c, cs, bqp, wk, p1, p2, bk, mv, cnt);
+                            for (int k = 0; k < cnt; ++k) if (!black_in_check(wk, p1, p2, mv[k], bk)) { has_quiet = true; break; }
+                        }
+                    }
+
+                    if (!has_quiet) {
+                        if (has_loss_z) { state[idx] = ST_UNK | F_CAND; c_act |= CF_CAND; }
+                        else { state[idx] = ST_LOSS | F_FRONTIER; c_act |= CF_FRONT; }
+                    } else {
+                        state[idx] = ST_UNK;
+                    }
+                }
+                legal_cnt.fetch_add(loc_legal, std::memory_order_relaxed);
+                if (loc_cursed) has_cursed.store(true, std::memory_order_relaxed);
+                if (c_act) chunk_active[cid].store(c_act, std::memory_order_relaxed);
+            });
+
+            auto run_passes = [&](int start_k, int max_k, uint8_t win_st, uint8_t loss_st, uint8_t req_mask, bool check_k1_init) -> int {
+                int last_k = start_k - 1;
+                for (int k = start_k; k <= max_k; ++k) {
+                    parallel_slice([&](uint64_t c0, uint64_t c1, uint64_t cid) {
+                        if (!(chunk_active[cid].load(std::memory_order_relaxed) & CF_FRONT)) return;
+                        for (uint64_t idx = c0; idx < c1; ++idx) {
+                            uint8_t s = state[idx];
+                            if (!(s & F_FRONTIER)) continue;
+                            uint8_t st = s & ST_MASK;
+                            int wk, p1, p2, cs, bk, turn;
+                            decode(idx, wk, p1, p2, cs, bk, turn);
+                            if (st == ST_LOSS || st == ST_BLOSS) {
+                                emit_quiet_preds(wk, p1, p2, cs, bk, turn, [&](uint64_t pre) {
+                                    uint8_t ps = state[pre];
+                                    if ((ps & ST_MASK) == ST_UNK && !(ps & F_NEXT)) {
+                                        atomic_or_u8(state, pre, F_NEXT);
+                                        uint64_t pcid = pre_cid(pre);
+                                        if (!(chunk_active[pcid].load(std::memory_order_relaxed) & CF_NEXT))
+                                            chunk_active[pcid].fetch_or(CF_NEXT, std::memory_order_relaxed);
+                                    }
+                                });
+                            } else if (st == ST_WIN || st == ST_CWIN) {
+                                emit_quiet_preds(wk, p1, p2, cs, bk, turn, [&](uint64_t pre) {
+                                    uint8_t ps = state[pre];
+                                    if ((ps & ST_MASK) == ST_UNK && !(ps & F_NO_LOSS) && !(ps & F_CAND)) {
+                                        atomic_or_u8(state, pre, F_CAND);
+                                        uint64_t pcid = pre_cid(pre);
+                                        if (!(chunk_active[pcid].load(std::memory_order_relaxed) & CF_CAND))
+                                            chunk_active[pcid].fetch_or(CF_CAND, std::memory_order_relaxed);
+                                    }
+                                });
+                            }
+                        }
+                    });
+
+                    std::atomic<uint64_t> step_ch{0};
+                    parallel_slice([&](uint64_t c0, uint64_t c1, uint64_t cid) {
+                        uint8_t cf = chunk_active[cid].load(std::memory_order_relaxed);
+                        if (!(cf & (CF_FRONT | CF_CAND))) return;
+                        uint8_t mv[32];
+                        uint64_t ch = 0;
+                        bool clear_f = (cf & CF_FRONT) != 0;
+                        bool chk_c = (cf & CF_CAND) != 0;
+                        for (uint64_t idx = c0; idx < c1; ++idx) {
+                            uint8_t s = state[idx];
+                            if (clear_f && (s & F_FRONTIER)) { s &= ~F_FRONTIER; state[idx] = s; }
+                            if (chk_c && (s & ST_MASK) == ST_UNK && (s & F_CAND)) {
+                                int wk, p1, p2, cs, bk, turn;
+                                decode(idx, wk, p1, p2, cs, bk, turn);
+                                bool all_win = true;
+                                int cnt = 0;
+                                if (turn == WHITE) {
+                                    bool wkp = w_k_pow(wk, p1), wqp = w_q_pow(wk, p1);
+                                    gen_quiet_nonpawn(PT_K, wk, wkp, p1, p2, cs, bk, mv, cnt);
+                                    for (int i = 0; i < cnt && all_win; ++i) {
+                                        if (!white_in_check(mv[i], p1, p2, cs, bk)) {
+                                            if (!(req_mask & (1u << (state[encode(mv[i], p1, p2, cs, bk, BLACK)] & ST_MASK)))) all_win = false;
+                                        }
+                                    }
+                                    if (all_win && !has_wp1) {
+                                        gen_quiet_nonpawn(pt_a, p1, wqp, wk, p2, cs, bk, mv, cnt);
+                                        for (int i = 0; i < cnt && all_win; ++i) {
+                                            if (!white_in_check(wk, mv[i], p2, cs, bk)) {
+                                                if (!(req_mask & (1u << (state[encode(wk, mv[i], p2, cs, bk, BLACK)] & ST_MASK)))) all_win = false;
+                                            }
+                                        }
+                                    }
+                                    if (all_win && !has_wp2) {
+                                        gen_quiet_nonpawn(pt_b, p2, false, wk, p1, cs, bk, mv, cnt);
+                                        for (int i = 0; i < cnt && all_win; ++i) {
+                                            if (!white_in_check(wk, p1, mv[i], cs, bk)) {
+                                                if (!(req_mask & (1u << (state[encode(wk, p1, mv[i], cs, bk, BLACK)] & ST_MASK)))) all_win = false;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    bool bkp = b_k_pow(bk, cs), bqp = b_q_pow(bk, cs);
+                                    gen_quiet_nonpawn(PT_K, bk, bkp, wk, p1, p2, cs, mv, cnt);
+                                    for (int i = 0; i < cnt && all_win; ++i) {
+                                        if (!black_in_check(wk, p1, p2, cs, mv[i])) {
+                                            if (!(req_mask & (1u << (state[encode(wk, p1, p2, cs, mv[i], WHITE)] & ST_MASK)))) all_win = false;
+                                        }
+                                    }
+                                    if (all_win && !has_bp) {
+                                        gen_quiet_nonpawn(pt_c, cs, bqp, wk, p1, p2, bk, mv, cnt);
+                                        for (int i = 0; i < cnt && all_win; ++i) {
+                                            if (!black_in_check(wk, p1, p2, mv[i], bk)) {
+                                                if (!(req_mask & (1u << (state[encode(wk, p1, p2, mv[i], bk, WHITE)] & ST_MASK)))) all_win = false;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (all_win) { state[idx] = loss_st | F_FRONTIER; ++ch; }
+                                else state[idx] &= ~F_CAND;
+                            }
+                        }
+                        chunk_active[cid].store((cf & CF_NEXT) | (ch ? CF_FRONT : 0), std::memory_order_relaxed);
+                        if (ch) step_ch.fetch_add(ch, std::memory_order_relaxed);
+                    });
+
+                    parallel_slice([&](uint64_t c0, uint64_t c1, uint64_t cid) {
+                        uint8_t cf = chunk_active[cid].load(std::memory_order_relaxed);
+                        if (!(cf & CF_NEXT)) return;
+                        uint64_t ch = 0;
+                        for (uint64_t idx = c0; idx < c1; ++idx) {
+                            uint8_t s = state[idx];
+                            if ((s & ST_MASK) == ST_UNK && (s & F_NEXT)) { state[idx] = win_st | F_FRONTIER; ++ch; }
+                        }
+                        chunk_active[cid].store((cf & ~CF_NEXT) | (ch ? CF_FRONT : 0), std::memory_order_relaxed);
+                        if (ch) step_ch.fetch_add(ch, std::memory_order_relaxed);
+                    });
+
+                    if (step_ch.load() == 0 && (!check_k1_init || k > 1)) break;
+                    last_k = k;
+                }
+                return last_k;
+            };
+
+            int p1_last_k = run_passes(1, 150, ST_WIN, ST_LOSS, (1u << ST_WIN), true);
+            global_p1_last = std::max(global_p1_last, p1_last_k);
+            bool need_p2 = (p1_last_k == 150) || has_cursed.load();
+            int p2_last_k = p1_last_k;
+            if (need_p2) {
+                parallel_slice([&](uint64_t c0, uint64_t c1, uint64_t cid) {
+                    uint8_t add_cf = 0;
+                    for (uint64_t idx = c0; idx < c1; ++idx) {
+                        uint8_t s = state[idx];
+                        if ((s & ST_MASK) != ST_UNK) {
+                            if (p1_last_k == 150 && (s & F_FRONTIER)) state[idx] = s | F_DTZ150;
+                            continue;
+                        }
+                        uint8_t new_s = ST_UNK;
+                        bool has_draw_z = false, has_cwin_z = false;
+                        int wk, p1, p2, cs, bk, turn;
+                        decode(idx, wk, p1, p2, cs, bk, turn);
+                        eval_zeroing(wk, p1, p2, cs, bk, turn, [&](uint8_t ov) {
+                            if (ov == W4_DRAW) has_draw_z = true;
+                            else if (ov == W4_BLOSS) has_cwin_z = true;
+                        });
+                        if (has_cwin_z) { new_s |= F_NEXT; add_cf |= CF_NEXT; }
+                        else if (has_draw_z) new_s |= F_NO_LOSS;
+                        else { new_s |= F_CAND; add_cf |= CF_CAND; }
+                        state[idx] = new_s;
+                    }
+                    if (add_cf) chunk_active[cid].fetch_or(add_cf, std::memory_order_relaxed);
+                });
+                p2_last_k = run_passes(151, 2000, ST_CWIN, ST_BLOSS, (1u << ST_WIN) | (1u << ST_CWIN), false);
+            }
+            global_p2_last = std::max(global_p2_last, p2_last_k);
+
+            // Slice 100% Forward-Bellman Verification!
+            parallel_slice([&](uint64_t c0, uint64_t c1, uint64_t) {
+                uint8_t mv[32];
+                uint64_t lc[6]{};
+                for (uint64_t i = c0; i < c1; ++i) {
+                    uint8_t st = state[i] & ST_MASK;
+                    ++lc[st];
+                    if (st == ST_INV) continue;
+                    int wk, p1, p2, cs, bk, turn;
+                    decode(i, wk, p1, p2, cs, bk, turn);
+
+                    bool has_win = false, has_cw_or_win = false, has_non_loss = false;
+                    bool all_win = true, all_cw_or_win = true;
+                    int total_deg = 0;
+
+                    auto cons_z = [&](uint8_t ov) {
+                        ++total_deg;
+                        if (ov == W4_LOSS) { has_win = true; has_cw_or_win = true; has_non_loss = true; all_win = false; all_cw_or_win = false; }
+                        else if (ov == W4_BLOSS) { has_cw_or_win = true; has_non_loss = true; all_win = false; all_cw_or_win = false; }
+                        else if (ov == W4_DRAW) { has_non_loss = true; all_win = false; all_cw_or_win = false; }
+                        else if (ov == W4_CWIN) { all_win = false; }
+                    };
+                    auto cons_q = [&](uint8_t raw) {
+                        uint8_t cst = raw & ST_MASK;
+                        bool dtz150 = (raw & F_DTZ150) != 0;
+                        ++total_deg;
+                        if (cst == ST_LOSS) {
+                            if (!dtz150) has_win = true;
+                            has_cw_or_win = true; has_non_loss = true; all_win = false; all_cw_or_win = false;
+                        } else if (cst == ST_BLOSS) {
+                            has_cw_or_win = true; has_non_loss = true; all_win = false; all_cw_or_win = false;
+                        } else if (cst == ST_UNK) {
+                            has_non_loss = true; all_win = false; all_cw_or_win = false;
+                        } else if (cst == ST_CWIN) {
+                            all_win = false;
+                        } else if (cst == ST_WIN) {
+                            if (dtz150) all_win = false;
+                        } else std::abort();
+                    };
+
+                    eval_zeroing(wk, p1, p2, cs, bk, turn, cons_z);
+                    int cnt = 0;
+                    if (turn == WHITE) {
+                        bool wkp = w_k_pow(wk, p1), wqp = w_q_pow(wk, p1);
+                        gen_quiet_nonpawn(PT_K, wk, wkp, p1, p2, cs, bk, mv, cnt);
+                        for (int k = 0; k < cnt; ++k) if (!white_in_check(mv[k], p1, p2, cs, bk)) cons_q(state[encode(mv[k], p1, p2, cs, bk, BLACK)]);
+                        if (!has_wp1) {
+                            gen_quiet_nonpawn(pt_a, p1, wqp, wk, p2, cs, bk, mv, cnt);
+                            for (int k = 0; k < cnt; ++k) if (!white_in_check(wk, mv[k], p2, cs, bk)) cons_q(state[encode(wk, mv[k], p2, cs, bk, BLACK)]);
+                        }
+                        if (!has_wp2) {
+                            gen_quiet_nonpawn(pt_b, p2, false, wk, p1, cs, bk, mv, cnt);
+                            for (int k = 0; k < cnt; ++k) if (!white_in_check(wk, p1, mv[k], cs, bk)) cons_q(state[encode(wk, p1, mv[k], cs, bk, BLACK)]);
+                        }
+                    } else {
+                        bool bkp = b_k_pow(bk, cs), bqp = b_q_pow(bk, cs);
+                        gen_quiet_nonpawn(PT_K, bk, bkp, wk, p1, p2, cs, mv, cnt);
+                        for (int k = 0; k < cnt; ++k) if (!black_in_check(wk, p1, p2, cs, mv[k])) cons_q(state[encode(wk, p1, p2, cs, mv[k], WHITE)]);
+                        if (!has_bp) {
+                            gen_quiet_nonpawn(pt_c, cs, bqp, wk, p1, p2, bk, mv, cnt);
+                            for (int k = 0; k < cnt; ++k) if (!black_in_check(wk, p1, p2, mv[k], bk)) cons_q(state[encode(wk, p1, p2, mv[k], bk, WHITE)]);
+                        }
+                    }
+
+                    bool ok = true;
+                    if (st == ST_WIN) ok = has_win;
+                    else if (st == ST_CWIN) ok = !has_win && has_cw_or_win;
+                    else if (st == ST_UNK) ok = !has_cw_or_win && !all_cw_or_win && has_non_loss && total_deg > 0;
+                    else if (st == ST_LOSS) ok = all_win;
+                    else if (st == ST_BLOSS) ok = !all_win && all_cw_or_win;
+                    if (!ok) {
+                        std::fprintf(stderr, "3v2P VERIFY FAIL %s pr=%d idx=%llu st=%d (w=%d cw=%d nl=%d aw=%d acw=%d deg=%d)\n",
+                                     stem.c_str(), pr, (unsigned long long)i, st, has_win, has_cw_or_win, has_non_loss, all_win, all_cw_or_win, total_deg);
+                        std::abort();
+                    }
+                }
+                for (int k = 0; k < 6; ++k) counts[k].fetch_add(lc[k], std::memory_order_relaxed);
+            });
+
+            for (uint64_t cfg : cfgs) cfg_base_cid[cfg] = -1;
+
+            // Free any DepTable5 no longer needed by remaining slices
+            bool keep_w_terr  = (pr > 0) && fut_need[pr - 1].w_terr;
+            bool keep_w_final = (pr > 0) && fut_need[pr - 1].w_final;
+            bool keep_b_terr  = (pr > 0) && fut_need[pr - 1].b_terr;
+            bool keep_b_final = (pr > 0) && fut_need[pr - 1].b_final;
+            if (has_wp2) {
+                if (!keep_w_terr)  for (PieceType pp : TERR_PROM_TYPES)  w_prom_tb[pp] = DepTable5{};
+                if (!keep_w_final) for (PieceType pp : FINAL_PROM_TYPES) if (pp != PT_B && pp != PT_N && pp != PT_C) w_prom_tb[pp] = DepTable5{};
+            }
+            if (has_bp) {
+                if (!keep_b_terr)  for (PieceType pp : TERR_PROM_TYPES)  b_prom_tb[pp] = DepTable5{};
+                if (!keep_b_final) for (PieceType pp : FINAL_PROM_TYPES) if (pp != PT_B && pp != PT_N && pp != PT_C) b_prom_tb[pp] = DepTable5{};
+            }
+        }
+
+        double total_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        uint64_t cw = counts[ST_WIN], ccw = counts[ST_CWIN], cd = counts[ST_UNK], cbl = counts[ST_BLOSS], cl = counts[ST_LOSS];
+        bool has_5cls = (ccw > 0 || cbl > 0);
+        uint64_t leg = legal_cnt.load();
+        std::printf("[5pc 3v2] %s VERIFIED OK (solve=%.2fs [p1=%d p2=%d] verify=0.00s | W=%llu CW=%llu D=%llu BL=%llu L=%llu)\n",
+                    stem.c_str(), total_s, global_p1_last, global_p2_last,
+                    (unsigned long long)cw, (unsigned long long)ccw, (unsigned long long)cd, (unsigned long long)cbl, (unsigned long long)cl);
+        std::fflush(stdout);
+
+        // Free all 4pc/5pc deps before compression
+        dep3v1_cache = {}; dep2v2_cache = {};
+        for (int i = 0; i < 9; ++i) { w_prom_tb[i] = DepTable5{}; b_prom_tb[i] = DepTable5{}; }
+
+        uint32_t flags = 0;
+        if (same_ab) flags |= W5_SAME_AB;
+        compress_and_save_w5_strided(out_path, flags, pt_a, pt_b, pt_c, wk_n, dims, solve_strides, n_axes, state, leg, has_5cls, threads_n);
+    }
+};
+
+// =========================================================================
 // Task List & Priority Ordering + Cold Single-Block Prober
 // =========================================================================
 struct Task5 {
@@ -1983,6 +3183,19 @@ std::vector<Task5> all_pawnless_5pc_tasks() {
                            (a == PT_S && is_minor(b) && is_minor(c));
                 std::string st = std::string("K") + pt_char(a) + pt_char(b) + "_K" + pt_char(c);
                 list.push_back({false, a, b, c, st, dec ? 1 : 0});
+            }
+        }
+    }
+    // 91 pawn 3v2 (tier 3)
+    for (int ia = 0; ia < 8; ++ia) {
+        for (int ib = ia; ib < 8; ++ib) {
+            PieceType a = ALL8_TYPES[ia], b = ALL8_TYPES[ib];
+            if (a == PT_Q && b == PT_Q) continue;
+            for (int ic = 0; ic < 8; ++ic) {
+                PieceType c = ALL8_TYPES[ic];
+                if (a != PT_P && b != PT_P && c != PT_P) continue;
+                std::string st = std::string("K") + pt_char(a) + pt_char(b) + "_K" + pt_char(c);
+                list.push_back({false, a, b, c, st, 3});
             }
         }
     }
@@ -2035,7 +3248,6 @@ std::pair<uint8_t, int> cold_probe_w5(const fs::path& dir, const ParsedFEN& pos)
     std::vector<PosPiece> wp, bp;
     for (const auto& pc : pos.pcs) (pc.side == WHITE ? wp : bp).push_back(pc);
     if (pos.pcs.size() != 5) { std::fprintf(stderr, "Need 5 pieces\n"); std::abort(); }
-    for (const auto& pc : pos.pcs) if (pc.pt == PT_P) { std::fprintf(stderr, "Pawn 5pc not supported\n"); std::abort(); }
 
     auto extract_side = [](const std::vector<PosPiece>& list, int& royal_sq, std::vector<std::pair<PieceType, int>>& others) {
         int rk = -1, rq = -1;
@@ -2070,26 +3282,44 @@ std::pair<uint8_t, int> cold_probe_w5(const fs::path& dir, const ParsedFEN& pos)
     }
 
     bool is_4v1 = (slist.size() == 4);
+    if (is_4v1) {
+        for (const auto& x : s_oth) if (x.first == PT_P) { std::fprintf(stderr, "Pawn 4v1 5pc not supported\n"); std::abort(); }
+    }
     std::string stem;
     PieceType a, b, c;
     int dims[6]{}; int coords[6]{}; int n_axes = 0; bool has_y = false;
     if (!is_4v1) {
         a = s_oth[0].first; b = s_oth[1].first; c = w_oth[0].first;
         int p1 = s_oth[0].second, p2 = s_oth[1].second, cs = w_oth[0].second;
+        if ((a == PT_P && p1 < WP_MIN) || (b == PT_P && p2 < WP_MIN) || (c == PT_P && cs >= PAWN_N)) {
+            std::fprintf(stderr, "Illegal pawn rank\n"); std::abort();
+        }
         stem = std::string("K") + pt_char(a) + pt_char(b) + "_K" + pt_char(c);
-        has_y = !(a == PT_Q || c == PT_Q);
+        has_y = !(a == PT_Q || c == PT_Q || a == PT_P || b == PT_P || c == PT_P);
         if ((wk % COLS) >= HALF_COLS) { wk = FLIP_X[wk]; p1 = FLIP_X[p1]; p2 = FLIP_X[p2]; cs = FLIP_X[cs]; bk = FLIP_X[bk]; }
         if (has_y && (wk / COLS) >= HALF_ROWS) { wk = FLIP_Y[wk]; p1 = FLIP_Y[p1]; p2 = FLIP_Y[p2]; cs = FLIP_Y[cs]; bk = FLIP_Y[bk]; }
         int wk_id = has_y ? QUAD_ID[wk] : HALF_ID[wk];
         int wk_n = has_y ? 25 : 50;
         if (a == b) {
             n_axes = 5;
-            dims[0] = 2; dims[1] = wk_n; dims[2] = PAIR90_N; dims[3] = S; dims[4] = S;
-            coords[0] = turn; coords[1] = wk_id; coords[2] = PAIR90_IDX[p1][p2]; coords[3] = cs; coords[4] = bk;
+            dims[0] = 2; dims[1] = wk_n;
+            dims[2] = (a == PT_P) ? PAIR72_N : PAIR90_N;
+            dims[3] = (c == PT_P) ? PAWN_N : S;
+            dims[4] = S;
+            coords[0] = turn; coords[1] = wk_id;
+            coords[2] = (a == PT_P) ? PAIR72_IDX[p1 - WP_MIN][p2 - WP_MIN] : PAIR90_IDX[p1][p2];
+            coords[3] = cs; coords[4] = bk;
         } else {
             n_axes = 6;
-            dims[0] = 2; dims[1] = wk_n; dims[2] = S; dims[3] = S; dims[4] = S; dims[5] = S;
-            coords[0] = turn; coords[1] = wk_id; coords[2] = p1; coords[3] = p2; coords[4] = cs; coords[5] = bk;
+            dims[0] = 2; dims[1] = wk_n;
+            dims[2] = (a == PT_P) ? PAWN_N : S;
+            dims[3] = (b == PT_P) ? PAWN_N : S;
+            dims[4] = (c == PT_P) ? PAWN_N : S;
+            dims[5] = S;
+            coords[0] = turn; coords[1] = wk_id;
+            coords[2] = (a == PT_P) ? (p1 - WP_MIN) : p1;
+            coords[3] = (b == PT_P) ? (p2 - WP_MIN) : p2;
+            coords[4] = cs; coords[5] = bk;
         }
     } else {
         a = s_oth[0].first; b = s_oth[1].first; c = s_oth[2].first;
@@ -2156,6 +3386,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--build-all") mode = "build-all";
+        else if (a == "--build-pawn-3v2") mode = "build-pawn-3v2";
         else if (a == "--build") {
             mode = "build";
             while (i + 1 < argc && argv[i + 1][0] != '-') targets.emplace_back(argv[++i]);
@@ -2167,12 +3398,17 @@ int main(int argc, char** argv) {
     }
 
     auto all_tasks = all_pawnless_5pc_tasks();
-    if (mode == "build-all" || mode == "build") {
+    if (mode == "build-all" || mode == "build" || mode == "build-pawn-3v2") {
         std::vector<Task5> todo;
         for (const auto& t : all_tasks) {
             if (mode == "build") {
                 if (std::find(targets.begin(), targets.end(), t.stem) == targets.end()) continue;
-            } else if (interesting_only && t.tier > 0) continue;
+            } else if (mode == "build-pawn-3v2") {
+                if (t.tier != 3) continue;
+            } else {
+                if (t.tier > 1) continue;
+                if (interesting_only && t.tier > 0) continue;
+            }
             fs::path p = dir / (t.stem + ".mmw5");
             if (!force && verify_w5_header_quick(p)) {
                 std::printf("[SKIP] %s.mmw5 exists\n", t.stem.c_str());
@@ -2183,8 +3419,10 @@ int main(int argc, char** argv) {
         std::printf("[5pc] Running %zu task(s) with %d threads...\n", todo.size(), threads_n);
         for (const auto& t : todo) {
             fs::path p = dir / (t.stem + ".mmw5");
-            if (!t.is_4v1) Solver3v2(t.a, t.b, t.c).solve_and_save(dir, p, threads_n);
-            else Solver4v1(t.a, t.b, t.c).solve_and_save(dir, p, threads_n);
+            if (!t.is_4v1) {
+                if (t.a == PT_P || t.b == PT_P || t.c == PT_P) Solver3v2Pawn(t.a, t.b, t.c).solve_and_save(dir, p, threads_n);
+                else Solver3v2(t.a, t.b, t.c).solve_and_save(dir, p, threads_n);
+            } else Solver4v1(t.a, t.b, t.c).solve_and_save(dir, p, threads_n);
         }
         return 0;
     }

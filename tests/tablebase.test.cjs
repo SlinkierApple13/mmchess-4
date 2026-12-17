@@ -289,7 +289,7 @@ const TEST_FENS = [
   assert.equal(miss5.reason, "missing-file");
   assert.equal(miss5.filename, "KQS_KN.mmw5");
 
-  const pawn5 = await reader.analyzePosition(MM.parseFEN("4k4/4p4/9/9/9/9/9/4B4/4B4/4K4 w - - 0 1"), MM);
+  const pawn5 = await reader.analyzePosition(MM.parseFEN("4k4/9/9/9/9/9/9/4P4/3BB4/4K4 w - - 0 1"), MM);
   assert.equal(pawn5.supported, false);
   assert.equal(pawn5.reason, "pawn-5pc");
 
@@ -319,8 +319,9 @@ const TEST_FENS = [
   assert.equal(noCap6.supported, false);
   assert.equal(noCap6.reason, "too-many-pieces");
 
+  const missingPawn5Reader = new TB.TablebaseReader(new NodeDirSource(TB_DIR, new Set(["KRP_KR.mmw5"])));
   const pawn5CapPos = MM.parseFEN("4k4/9/4r4/9/9/4R4/4P4/9/9/4K4 w - - 0 1");
-  const pawn5Cap = await reader.analyzePosition(pawn5CapPos, MM);
+  const pawn5Cap = await missingPawn5Reader.analyzePosition(pawn5CapPos, MM);
   assert.equal(pawn5Cap.supported, true);
   assert.equal(pawn5Cap.partial, true);
   assert.equal(pawn5Cap.wdl, 1);

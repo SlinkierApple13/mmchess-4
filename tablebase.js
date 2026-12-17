@@ -342,9 +342,6 @@
     }
 
     if (pieceCount === 5) {
-      for (const pc of wp) if (pc.pt === PT.P) return { supported: false, reason: "pawn-5pc", pieceCount };
-      for (const pc of bp) if (pc.pt === PT.P) return { supported: false, reason: "pawn-5pc", pieceCount };
-
       const extractSide = list => {
         let rk = -1, rq = -1;
         const oth = [];
@@ -385,8 +382,11 @@
         const a = sOth[0].pt, b = sOth[1].pt, c = wOth[0].pt;
         if (a === PT.Q && b === PT.Q) return { supported: false, reason: "unsupported-royals", pieceCount };
         let p1 = sOth[0].sq, p2 = sOth[1].sq, cs = wOth[0].sq;
+        if ((a === PT.P && p1 < WP_MIN) || (b === PT.P && p2 < WP_MIN) || (c === PT.P && cs > BP_MAX)) {
+          return { supported: false, reason: "illegal-pawn-rank", pieceCount };
+        }
         const filename = `K${PT_CHAR[a]}${PT_CHAR[b]}_K${PT_CHAR[c]}.mmw5`;
-        const hasY = !(a === PT.Q || c === PT.Q);
+        const hasY = !(a === PT.Q || c === PT.Q || a === PT.P || b === PT.P || c === PT.P);
         if ((wk % COLS) >= HALF_COLS) {
           wk = FLIP_X[wk]; p1 = FLIP_X[p1]; p2 = FLIP_X[p2]; cs = FLIP_X[cs]; bk = FLIP_X[bk];
         }
@@ -398,19 +398,20 @@
         if (a === b) {
           return {
             supported: true, isW5: true, filename,
-            dims: [2, wkN, PAIR90_N, S, S],
-            coords: [t, wkId, PAIR90_IDX[p1][p2], cs, bk],
+            dims: [2, wkN, a === PT.P ? (PAWN_N * (PAWN_N - 1)) / 2 : PAIR90_N, c === PT.P ? PAWN_N : S, S],
+            coords: [t, wkId, a === PT.P ? PAIR72_IDX[p1 - WP_MIN][p2 - WP_MIN] : PAIR90_IDX[p1][p2], cs, bk],
           };
         }
         return {
           supported: true, isW5: true, filename,
-          dims: [2, wkN, S, S, S, S],
-          coords: [t, wkId, p1, p2, cs, bk],
+          dims: [2, wkN, a === PT.P ? PAWN_N : S, b === PT.P ? PAWN_N : S, c === PT.P ? PAWN_N : S, S],
+          coords: [t, wkId, a === PT.P ? (p1 - WP_MIN) : p1, b === PT.P ? (p2 - WP_MIN) : p2, cs, bk],
         };
       }
 
       // 4v1
       if (sOth.length !== 3 || wOth.length !== 0) return { supported: false, reason: "unsupported-royals", pieceCount };
+      for (const pc of sOth) if (pc.pt === PT.P) return { supported: false, reason: "pawn-5pc", pieceCount };
       const a = sOth[0].pt, b = sOth[1].pt, c = sOth[2].pt;
       if (a === PT.Q && b === PT.Q) return { supported: false, reason: "unsupported-royals", pieceCount };
       let p1 = sOth[0].sq, p2 = sOth[1].sq, p3 = sOth[2].sq;
