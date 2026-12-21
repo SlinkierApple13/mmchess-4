@@ -29,13 +29,44 @@ const query = new URLSearchParams(location.search);
 const botSide = ["w", "b"].includes(query.get("bot")) && query.has("run") && query.has("checkpoint")
   ? query.get("bot") : null;
 const reviewing = query.has("review");
+const analyzing = query.has("analyze");
+const analysisLib = typeof MMChessAnalysis !== "undefined" ? MMChessAnalysis : null;
 const sounds = {};
 const soundSetting = "mmchess4-sound";
 const bookSetting = "mmchess4-book";
+const engineSetting = "mmchess4-analysis-engine";
+const threadsSetting = "mmchess4-analysis-threads";
 const tb = typeof MMChessTB !== "undefined" ? MMChessTB : null;
 
 let game = chess.startGame();
 let cursor = 0;
+let analysisRoot = analysisLib ? analysisLib.createTree(chess.startPosition(), chess) : null;
+let analysisNode = analysisRoot;
+let analysisEngineId = "";
+let analysisEngineSaved = false;
+let analysisEngines = [];
+let analysisMultiPv = 3;
+let analysisMovetime = 8000;
+let analysisThreads = 8;
+let analysisShowArrows = true;
+let analysisLines = [];
+let analysisDepth = 0;
+let analysisNodes = 0;
+let analysisRunning = false;
+let analysisDeepening = false;
+let analysisHoverArrow = null;
+let analysisAbort = null;
+let analysisDebounce = null;
+let treeMenuNode = null;
+let evalBarTargetPct = 50;
+let evalBarDisplayPct = 50;
+let evalBarVel = 0;
+let evalBarLabel = "0.00";
+let evalBarWhiteAdv = true;
+let evalBarInitialized = false;
+let evalBarRaf = 0;
+let evalBarLastTs = 0;
+
 let selection = null;
 let flipped = botSide === "w";
 let mode = "play";
@@ -67,14 +98,27 @@ let tbStatusMsg = "";
 try {
   soundEnabled = localStorage.getItem(soundSetting) !== "off";
   bookOpen = localStorage.getItem(bookSetting) === "on";
+  const savedEng = localStorage.getItem(engineSetting);
+  if (savedEng !== null) {
+    analysisEngineSaved = true;
+    analysisEngineId = savedEng;
+  }
+  const savedThr = Number.parseInt(localStorage.getItem(threadsSetting) || "", 10);
+  if (Number.isFinite(savedThr) && savedThr >= 1 && savedThr <= 24) {
+    analysisThreads = savedThr;
+  }
 } catch {
   // Some browsers restrict storage for local files.
 }
+if ($("analysis-threads") && [...$("analysis-threads").options].some(o => Number(o.value) === analysisThreads)) {
+  $("analysis-threads").value = String(analysisThreads);
+}
 
-const currentEntry = () => game[cursor];
+const isBoardPlayableMode = () => mode === "play" || mode === "analysis";
+const currentEntry = () => (mode === "analysis" ? analysisNode : game[cursor]);
 const currentPosition = () => (mode === "editor" ? editor : currentEntry().position);
 const assetPath = (side, type) => `images/${assets[type]}_${side === "w" ? "light" : "dark"}.svg`;
-const humanTurn = () => currentPosition().side !== botSide;
+const humanTurn = () => (mode === "analysis" ? true : currentPosition().side !== botSide);
 
 function botTurn() {
   return mode === "play" && cursor === game.length - 1 && currentEntry().status.result === "*" && !humanTurn();
@@ -87,13 +131,16 @@ function cancelBotMove() {
 }
 
 function coordinateAction(action) {
-  let s = chess.squareName(action.from) + chess.squareName(action.to);
-  if (action.lunge) s += "*";
-  if (action.promote) s += `:${action.promote}`;
-  return s;
+  return analysisLib ? analysisLib.coordinateAction(action, chess) : (() => {
+    let s = chess.squareName(action.from) + chess.squareName(action.to);
+    if (action.lunge) s += "*";
+    if (action.promote) s += `:${action.promote}`;
+    return s;
+  })();
 }
 
 function findCoordinateAction(position, text) {
+  if (analysisLib) return analysisLib.findCoordinateAction(position, text, chess);
   for (const action of chess.legalActions(position)) {
     if (coordinateAction(action) === text) return action;
   }
@@ -130,8 +177,9 @@ async function requestBotMove() {
   }
 }
 
-async function loadArchivedGame() {
-  const run = encodeURIComponent(query.get("review"));
+async function loadArchivedGame(targetMode = "play") {
+  const runParam = targetMode === "analysis" ? query.get("analyze") : query.get("review");
+  const run = encodeURIComponent(runParam);
   const iteration = encodeURIComponent(query.get("iteration"));
   const number = encodeURIComponent(query.get("game"));
   try {
@@ -140,6 +188,7 @@ async function loadArchivedGame() {
     if (!response.ok) throw new Error(archive.error ?? "Game unavailable");
     let entries = chess.startGame(archive.fen ? chess.parseFEN(archive.fen) : chess.startPosition());
     for (const move of archive.actions) {
+      if (entries.at(-1).status.result !== "*") break;
       entries = chess.play(entries, findCoordinateAction(entries.at(-1).position, move));
     }
     const final = entries.at(-1);
@@ -150,11 +199,22 @@ async function loadArchivedGame() {
         final.status = { ...final.status, result: archive.result > 0 ? "1-0" : "0-1", reason: "Resignation" };
       }
     }
-    $("play-description").textContent = `Iteration ${query.get("iteration")} · game ${query.get("game")} · ${archive.phase}`;
-    replaceGame(entries);
-    seek(0);
+    if (targetMode === "analysis" && analysisLib) {
+      $("analysis-description").textContent = `Iteration ${query.get("iteration")} · game ${query.get("game")} · ${archive.phase}`;
+      const built = analysisLib.treeFromEntries(entries, chess);
+      analysisRoot = built.root;
+      analysisNode = built.root;
+      analysisLines = [];
+      mode = "analysis";
+      render();
+      triggerAnalysis();
+    } else {
+      $("play-description").textContent = `Iteration ${query.get("iteration")} · game ${query.get("game")} · ${archive.phase}`;
+      replaceGame(entries);
+      seek(0);
+    }
   } catch (error) {
-    $("play-description").textContent = error.message;
+    $(targetMode === "analysis" ? "analysis-description" : "play-description").textContent = error.message;
   }
 }
 
@@ -195,9 +255,12 @@ function pressed(node, on) {
 }
 
 function renderSoundToggle() {
-  pressed(soundToggle, soundEnabled);
-  soundToggle.title = soundEnabled ? "Mute sound effects" : "Enable sound effects";
-  soundToggle.querySelector("use").setAttribute("href", soundEnabled ? "#icon-sound" : "#icon-muted");
+  for (const btn of [soundToggle, $("analysis-sound-toggle")]) {
+    if (!btn) continue;
+    pressed(btn, soundEnabled);
+    btn.title = soundEnabled ? "Mute sound effects" : "Enable sound effects";
+    btn.querySelector("use").setAttribute("href", soundEnabled ? "#icon-sound" : "#icon-muted");
+  }
 }
 
 function playSound(cue) {
@@ -269,9 +332,9 @@ function markKey({ from, to }) {
   return `${from}:${to}`;
 }
 
-function drawMark({ from, to, color }, preview = false) {
+function drawMark({ from, to, color, opacity = 0.75, width = 0.15 }, preview = false) {
   const start = squareCenter(from);
-  const attrs = { opacity: preview ? 0.5 : 0.75 };
+  const attrs = { opacity: preview ? 0.5 : opacity };
   let tag;
   if (from === to) {
     tag = "circle";
@@ -281,12 +344,14 @@ function drawMark({ from, to, color }, preview = false) {
     const end = squareCenter(to);
     const dx = end.x - start.x;
     const dy = end.y - start.y;
-    const tip = Math.hypot(dx, dy) - 0.12;
-    const shoulder = tip - 0.33;
+    const tip = Math.max(0.25, Math.hypot(dx, dy) - 0.12);
+    const half = width / 2;
+    const head = width * 1.48;
+    const shoulder = Math.max(0.05, tip - width * 2.2);
     Object.assign(attrs, {
       fill: color,
       transform: `translate(${start.x} ${start.y}) rotate(${(Math.atan2(dy, dx) * 180) / Math.PI})`,
-      d: `M 0,-0.075 H ${shoulder} V -0.22 L ${tip},0 ${shoulder},0.22 V 0.075 H 0 A 0.075,0.075 0 0 1 0,-0.075 Z`,
+      d: `M 0,${-half} H ${shoulder} V ${-head} L ${tip},0 ${shoulder},${head} V ${half} H 0 A ${half},${half} 0 0 1 0,${-half} Z`,
     });
   }
   const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -294,10 +359,60 @@ function drawMark({ from, to, color }, preview = false) {
   return shape;
 }
 
+function drawLungeLandingRing(sq, color, opacity) {
+  const center = squareCenter(sq);
+  const ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  ring.setAttribute("cx", center.x);
+  ring.setAttribute("cy", center.y);
+  ring.setAttribute("r", "0.22");
+  ring.setAttribute("fill", "none");
+  ring.setAttribute("stroke", color);
+  ring.setAttribute("stroke-width", "0.065");
+  ring.setAttribute("stroke-dasharray", "0.12 0.08");
+  ring.setAttribute("opacity", String(opacity));
+  return ring;
+}
+
 function renderMarks() {
   const preview = markGesture?.to != null ? markGesture : null;
   const previewKey = preview ? markKey(preview) : null;
   const shapes = [];
+
+  if (mode === "analysis" && analysisEngineId && analysisShowArrows && analysisLines.length && analysisLib) {
+    const pos = currentPosition();
+    const seen = new Set();
+    analysisLines.forEach((line, idx) => {
+      if (!line.pv?.length) return;
+      const { firstAction } = analysisLib.pvUciToSan(pos, [line.pv[0]], chess, 1);
+      if (!firstAction) return;
+      const target = chess.targetSquare(firstAction);
+      const key = `${firstAction.from}:${target}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const isBest = idx === 0;
+      const color = isBest ? "#2e86c1" : "#589b6e";
+      const opacity = isBest ? 0.68 : Math.max(0.32, 0.50 - idx * 0.06);
+      const width = isBest ? 0.165 : 0.105;
+      shapes.push(drawMark({ from: firstAction.from, to: target, color, opacity, width }));
+      if (firstAction.lunge) {
+        shapes.push(drawLungeLandingRing(firstAction.to, color, opacity + 0.1));
+      }
+    });
+  }
+
+  if (mode === "analysis" && analysisHoverArrow) {
+    shapes.push(drawMark({
+      from: analysisHoverArrow.from,
+      to: analysisHoverArrow.to,
+      color: "#e1ab70",
+      opacity: 0.85,
+      width: 0.15,
+    }));
+    if (analysisHoverArrow.lungeSq != null) {
+      shapes.push(drawLungeLandingRing(analysisHoverArrow.lungeSq, "#e1ab70", 0.9));
+    }
+  }
+
   for (const [key, mark] of marks) {
     if (key !== previewKey) shapes.push(drawMark(mark));
   }
@@ -336,7 +451,7 @@ function renderSquarePiece(cell, occupant) {
 
 function renderBoard() {
   const position = currentPosition();
-  const entry = mode === "play" ? currentEntry() : null;
+  const entry = isBoardPlayableMode() ? currentEntry() : null;
   const checkSquare = entry?.status.check ? chess.checkedRoyalSquare(position, position.side) : -1;
   const last = entry?.action;
   const targetActions = new Map();
@@ -351,7 +466,7 @@ function renderBoard() {
     const occupant = position.board[square];
     const action = targetActions.get(square);
     const target = !!action;
-    const playable = mode === "play" && entry?.status.result === "*" && occupant?.side === position.side && humanTurn();
+    const playable = isBoardPlayableMode() && entry?.status.result === "*" && occupant?.side === position.side && humanTurn();
     const label = [chess.squareName(square)];
     if (occupant) label.push(`${chess.sideName(occupant.side)} ${chess.names[occupant.type]}`);
     if (action) {
@@ -568,7 +683,13 @@ function renderNotation() {
     tab.classList.toggle("active", format === type);
     pressed(tab, format === type);
   }
-  notationInput.value = isFen ? chess.fen(currentPosition()) : chess.pgn(game);
+  if (isFen) {
+    notationInput.value = chess.fen(currentPosition());
+  } else if (mode === "analysis" && analysisLib) {
+    notationInput.value = analysisLib.toBranchedPGN(analysisRoot, chess, { event: "Analysis board" });
+  } else {
+    notationInput.value = chess.pgn(game);
+  }
   notationInput.classList.toggle("pgn", !isFen);
   $("notation-label").textContent = isFen ? "Position FEN" : "Game PGN";
   $("load-notation").textContent = `Load ${format.toUpperCase()}`;
@@ -630,13 +751,592 @@ function animateMovement(movement) {
   animation.onfinish = finishMovement;
 }
 
+function stopAnalysisStream(notifyServer = false) {
+  clearTimeout(analysisDebounce);
+  analysisDebounce = null;
+  analysisAbort?.abort();
+  analysisAbort = null;
+  analysisRunning = false;
+  analysisDeepening = false;
+  analysisHoverArrow = null;
+  if (notifyServer && (location.protocol === "http:" || location.protocol === "https:")) {
+    fetch("/api/analyze/stop", { method: "POST" }).catch(() => {});
+  }
+}
+
+function makeTreeButton(node, isMain) {
+  const btn = element("button", isMain ? "move tree-move" : "tree-var-move");
+  btn.type = "button";
+  btn.dataset.nodeId = node.id;
+  btn.append(document.createTextNode(node.notation));
+  if (isMain && node.eval?.lines?.[0]) {
+    btn.append(element("span", "tree-move-eval", node.eval.lines[0].display));
+  }
+  if (node === analysisNode) btn.setAttribute("aria-current", "step");
+  btn.nodeRef = node;
+  return btn;
+}
+
+function appendVariationLine(container, firstNode, asSub) {
+  const span = element("span", asSub ? "sub-variation" : "variation-line");
+  if (asSub) span.append(document.createTextNode("("));
+  let cur = firstNode;
+  let needNum = true;
+  while (cur) {
+    const before = cur.parent.position;
+    if (before.side === "w") {
+      span.append(element("span", "var-num", `${before.fullmove}.`));
+    } else if (needNum) {
+      span.append(element("span", "var-num", `${before.fullmove}...`));
+    }
+    needNum = false;
+    span.append(makeTreeButton(cur, false), document.createTextNode(" "));
+
+    if (cur !== firstNode && cur.parent.children.length > 1 && cur === cur.parent.children[0]) {
+      for (const sub of cur.parent.children.slice(1)) {
+        span.append(appendVariationLine(container, sub, true), document.createTextNode(" "));
+        needNum = true;
+      }
+    }
+    cur = cur.children[0] ?? null;
+  }
+  if (asSub) span.append(document.createTextNode(")"));
+  return span;
+}
+
+function applyEvalBarFill(pct) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  $("eval-bar-fill").style.transform = `scaleY(${(clamped / 100).toFixed(4)})`;
+}
+
+function stopEvalBarAnim() {
+  if (evalBarRaf) {
+    cancelAnimationFrame(evalBarRaf);
+    evalBarRaf = 0;
+  }
+  evalBarLastTs = 0;
+  evalBarVel = 0;
+}
+
+function stepEvalBar(ts) {
+  const dt = evalBarLastTs ? Math.min(0.05, Math.max(0.001, (ts - evalBarLastTs) / 1000)) : 1 / 60;
+  evalBarLastTs = ts;
+
+  const omega = 7.5;
+  const offset = evalBarDisplayPct - evalBarTargetPct;
+  const decay = Math.exp(-omega * dt);
+  const nextOffset = (offset + (evalBarVel + omega * offset) * dt) * decay;
+  const nextVel = (evalBarVel - omega * (evalBarVel + omega * offset) * dt) * decay;
+  evalBarDisplayPct = evalBarTargetPct + nextOffset;
+  evalBarVel = nextVel;
+
+  if (Math.abs(evalBarTargetPct - evalBarDisplayPct) < 0.03 && Math.abs(evalBarVel) < 0.05) {
+    evalBarDisplayPct = evalBarTargetPct;
+    evalBarVel = 0;
+    evalBarRaf = 0;
+    evalBarLastTs = 0;
+    applyEvalBarFill(evalBarDisplayPct);
+    return;
+  }
+
+  applyEvalBarFill(evalBarDisplayPct);
+  evalBarRaf = requestAnimationFrame(stepEvalBar);
+}
+
+function formatEvalBarLabel(line) {
+  if (!line) return "0.00";
+  if (line.mate != null) return `M${Math.abs(line.mate)}`;
+  if (line.tb != null) return "TB";
+  if (line.cp != null) {
+    const absCp = Math.abs(line.cp);
+    if (absCp >= 9995) return String(Math.round(absCp / 100));
+    if (absCp >= 1000) return (absCp / 100).toFixed(1);
+    return (absCp / 100).toFixed(2);
+  }
+  return String(line.display ?? "0.00").replace(/^[+-]/, "");
+}
+
+function renderEvalBar() {
+  const bar = $("eval-bar");
+  if (mode !== "analysis" || !analysisEngineId) {
+    bar.hidden = true;
+    stopEvalBarAnim();
+    evalBarInitialized = false;
+    return;
+  }
+  bar.hidden = false;
+  bar.classList.toggle("flipped", flipped);
+
+  let hasValue = false;
+  let whitePct = 50;
+  let label = "0.00";
+  let whiteAdv = true;
+  if (analysisNode.status.result === "1-0") {
+    hasValue = true;
+    whitePct = 100;
+    label = "1-0";
+    whiteAdv = true;
+  } else if (analysisNode.status.result === "0-1") {
+    hasValue = true;
+    whitePct = 0;
+    label = "0-1";
+    whiteAdv = false;
+  } else if (analysisNode.status.result === "1/2-1/2") {
+    hasValue = true;
+    whitePct = 50;
+    label = "1/2";
+    whiteAdv = true;
+  } else if (analysisLines[0]) {
+    const top = analysisLines[0];
+    hasValue = true;
+    whitePct = top.whitePct ?? 50;
+    label = formatEvalBarLabel(top);
+    whiteAdv = top.mate != null
+      ? top.mate > 0
+      : top.tb != null
+        ? top.tb > 0
+        : top.cp != null
+          ? top.cp >= 0
+          : whitePct >= 50;
+  }
+
+  if (hasValue) {
+    evalBarTargetPct = whitePct;
+    evalBarLabel = label;
+    evalBarWhiteAdv = whiteAdv;
+  } else if (!evalBarInitialized) {
+    evalBarTargetPct = 50;
+    evalBarLabel = "0.00";
+    evalBarWhiteAdv = true;
+  }
+
+  const showAtBottom = flipped ? !evalBarWhiteAdv : evalBarWhiteAdv;
+  $("eval-score-top").textContent = showAtBottom ? "" : evalBarLabel;
+  $("eval-score-bottom").textContent = showAtBottom ? evalBarLabel : "";
+
+  if (!evalBarInitialized || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    stopEvalBarAnim();
+    evalBarDisplayPct = evalBarTargetPct;
+    evalBarInitialized = true;
+    applyEvalBarFill(evalBarDisplayPct);
+    return;
+  }
+
+  if ((Math.abs(evalBarTargetPct - evalBarDisplayPct) >= 0.03 || Math.abs(evalBarVel) >= 0.05) && !evalBarRaf) {
+    evalBarLastTs = 0;
+    evalBarRaf = requestAnimationFrame(stepEvalBar);
+  }
+}
+
+function renderEnginePanel() {
+  const sel = $("analysis-engine");
+  if (sel.value !== analysisEngineId && [...sel.options].some(o => o.value === analysisEngineId)) {
+    sel.value = analysisEngineId;
+  }
+  const hasEng = Boolean(analysisEngineId);
+  const canDeeper = hasEng && analysisNode.status.result === "*";
+  $("analysis-toolbar").hidden = false;
+  $("analysis-lines").hidden = false;
+  $("analysis-multipv").disabled = !hasEng;
+  $("analysis-speed").disabled = !hasEng;
+  $("analysis-threads").disabled = !hasEng;
+  $("analysis-arrows-toggle").disabled = !hasEng;
+  $("analysis-rerun").disabled = !hasEng;
+  const deeperBtn = $("analysis-deeper");
+  deeperBtn.disabled = !canDeeper;
+  deeperBtn.textContent = analysisDeepening ? "■" : "+";
+  pressed(deeperBtn, analysisDeepening);
+  deeperBtn.title = analysisDeepening ? "Stop deeper evaluation" : "Continue deeper evaluation";
+  deeperBtn.setAttribute("aria-label", analysisDeepening ? "Stop deeper evaluation" : "Continue deeper evaluation");
+
+  if (!hasEng) {
+    $("analysis-meta").textContent = analysisEngines.length ? "Select an engine" : "Offline (start dashboard server)";
+    $("analysis-lines").replaceChildren(element("p", "pv-empty", "Select an engine above to view live MultiPV evaluation."));
+    renderEvalBar();
+    return;
+  }
+
+  if (analysisNode.status.result !== "*") {
+    $("analysis-meta").textContent = analysisNode.status.reason || "Terminal position";
+    $("analysis-lines").replaceChildren(element("p", "pv-empty", "Game over in this position."));
+    renderEvalBar();
+    return;
+  }
+
+  const metaParts = [];
+  if (analysisDepth > 0) metaParts.push(`d=${analysisDepth}`);
+  if (analysisNodes > 0) metaParts.push(`${(analysisNodes / 1000).toFixed(analysisNodes >= 10000 ? 0 : 1)}k n`);
+  if (analysisRunning) metaParts.push(analysisDeepening ? "deeper…" : "running…");
+  $("analysis-meta").textContent = metaParts.join(" · ") || "Ready";
+
+  const wrap = $("analysis-lines");
+  if (!analysisLines.length || !analysisLib) {
+    wrap.replaceChildren(element("p", "pv-empty", analysisRunning ? "Searching…" : "Waiting for analysis…"));
+    renderEvalBar();
+    return;
+  }
+
+  const pos = analysisNode.position;
+  const nodes = analysisLines.map((line, idx) => {
+    const btn = element("button", "pv-line");
+    btn.type = "button";
+    const disp = line.display ?? "0.00";
+    const signCls = (disp.startsWith("+") || disp.startsWith("#") || disp.startsWith("M") || disp === "TB+")
+      ? "pos"
+      : (disp.startsWith("-") || disp === "TB-")
+        ? "neg"
+        : "";
+    const badge = element("span", `pv-score${signCls ? ` ${signCls}` : ""}`, disp);
+    const { sanList, firstAction } = analysisLib.pvUciToSan(pos, line.pv ?? [], chess, 8);
+    const movesEl = element("span", "pv-moves");
+    if (sanList.length) {
+      const startNum = pos.side === "w" ? `${pos.fullmove}.` : `${pos.fullmove}...`;
+      const lead = element("strong", "", `${startNum}${sanList[0]}`);
+      movesEl.append(lead);
+      let side = pos.side;
+      let fm = pos.fullmove;
+      for (let i = 1; i < sanList.length; i++) {
+        if (side === "w") side = "b";
+        else { side = "w"; fm++; }
+        const tok = side === "w" ? ` ${fm}.${sanList[i]}` : ` ${sanList[i]}`;
+        movesEl.append(document.createTextNode(tok));
+      }
+    } else {
+      movesEl.textContent = (line.pv ?? []).join(" ");
+    }
+    btn.append(badge, movesEl);
+    if (firstAction) {
+      const target = chess.targetSquare(firstAction);
+      btn.addEventListener("mouseenter", () => {
+        analysisHoverArrow = { from: firstAction.from, to: target, lungeSq: firstAction.lunge ? firstAction.to : null };
+        renderMarks();
+      });
+      btn.addEventListener("mouseleave", () => {
+        if (!analysisHoverArrow) return;
+        analysisHoverArrow = null;
+        renderMarks();
+      });
+      btn.addEventListener("click", () => {
+        analysisHoverArrow = null;
+        makeAction(firstAction);
+      });
+    }
+    return btn;
+  });
+  wrap.replaceChildren(...nodes);
+  renderEvalBar();
+}
+
+function renderAnalysisTree() {
+  const { position, status } = analysisNode;
+  const ended = status.result !== "*";
+  const winner = status.result === "1-0" ? "w" : status.result === "0-1" ? "b" : null;
+  const title = winner ? `${chess.sideName(winner)} wins` : ended ? "Draw" : `${chess.sideName(position.side)} to move`;
+  const caption = ended ? status.reason : status.check ? "Check" : `Ply ${analysisNode.ply}${analysisLib && !analysisLib.isMainline(analysisNode) ? " · variation" : ""}`;
+
+  const headline = element("div", "status-main");
+  if (!ended || winner) headline.append(pieceImage(winner ?? position.side, "K"));
+  headline.append(element("span", "", title));
+  $("analysis-status").replaceChildren(headline, element("p", `status-detail${status.check && !ended ? " check-text" : ""}`, caption));
+  $("analysis-counter").replaceChildren(element("strong", "", `${position.halfmove} / 150`), document.createTextNode("No capture/pawn"));
+
+  const canPromote = Boolean(analysisNode.parent && analysisLib && !analysisLib.isMainline(analysisNode));
+  const canDelete = Boolean(analysisNode.parent);
+  $("analysis-promote").disabled = !canPromote;
+  $("analysis-delete").disabled = !canDelete;
+
+  const treeEl = $("analysis-tree");
+  const frag = document.createDocumentFragment();
+  let row = null;
+  let activeEl = null;
+
+  let cur = analysisRoot.children[0] ?? null;
+  while (cur) {
+    const before = cur.parent.position;
+    const sid = cur.parent.children.slice(1);
+
+    if (before.side === "w") {
+      row = element("div", "move-row");
+      const btn = makeTreeButton(cur, true);
+      if (cur === analysisNode) activeEl = btn;
+      row.append(element("span", "", before.fullmove), btn, element("span"));
+      frag.append(row);
+
+      if (sid.length) {
+        row.children[2].replaceWith(element("span", "tree-ellipsis", "…"));
+        row = null;
+        const vbox = element("div", "variation-block");
+        for (const alt of sid) vbox.append(appendVariationLine(vbox, alt, false));
+        frag.append(vbox);
+      }
+    } else {
+      const btn = makeTreeButton(cur, true);
+      if (cur === analysisNode) activeEl = btn;
+      if (row) {
+        row.children[2].replaceWith(btn);
+        row = null;
+      } else {
+        row = element("div", "move-row");
+        row.append(element("span", "", before.fullmove), element("span", "tree-ellipsis", "…"), btn);
+        frag.append(row);
+        row = null;
+      }
+      if (sid.length) {
+        const vbox = element("div", "variation-block");
+        for (const alt of sid) vbox.append(appendVariationLine(vbox, alt, false));
+        frag.append(vbox);
+      }
+    }
+    cur = cur.children[0] ?? null;
+  }
+
+  const tail = analysisLib ? analysisLib.mainlineTail(analysisRoot) : analysisRoot;
+  if (tail.status.result !== "*") frag.append(element("div", "move-result", tail.status.result));
+  if (!frag.children.length) frag.append(element("p", "empty-moves", "Play moves on the board to build variations."));
+  treeEl.replaceChildren(frag);
+
+  const curBtn = activeEl || [...treeEl.querySelectorAll("[data-node-id]")].find(b => Number(b.dataset.nodeId) === analysisNode.id);
+  if (curBtn) {
+    if (curBtn.offsetTop < treeEl.scrollTop) treeEl.scrollTop = curBtn.offsetTop;
+    const bottom = curBtn.offsetTop + curBtn.offsetHeight;
+    if (bottom > treeEl.scrollTop + treeEl.clientHeight) treeEl.scrollTop = bottom - treeEl.clientHeight;
+  } else {
+    treeEl.scrollTop = 0;
+  }
+
+  document.querySelectorAll("[data-astep]").forEach(b => {
+    const s = b.dataset.astep;
+    b.disabled = (s === "first" || s === "prev") ? !analysisNode.parent : !analysisNode.children.length;
+  });
+}
+
+function updateAnalysisTreeEval(node) {
+  const btn = $("analysis-tree").querySelector(`.move-row > button[data-node-id="${node.id}"]`);
+  if (!btn) return;
+  const text = node.eval?.lines?.[0]?.display;
+  let badge = btn.querySelector(".tree-move-eval");
+  if (!text) {
+    badge?.remove();
+    return;
+  }
+  if (!badge) {
+    badge = element("span", "tree-move-eval", text);
+    btn.append(badge);
+  } else {
+    badge.textContent = text;
+  }
+}
+
+function triggerAnalysis(force = false, opts = {}) {
+  const deeper = Boolean(opts.deeper);
+  stopAnalysisStream();
+  if (mode !== "analysis" || !analysisLib) return;
+
+  const targetNode = analysisNode;
+  if (!analysisEngineId) {
+    analysisLines = [];
+    analysisDepth = 0;
+    analysisNodes = 0;
+    renderEnginePanel();
+    renderMarks();
+    return;
+  }
+
+  if (targetNode.status.result !== "*") {
+    analysisLines = [];
+    analysisDepth = 0;
+    analysisNodes = 0;
+    renderEnginePanel();
+    renderMarks();
+    return;
+  }
+
+  const cached = targetNode.eval;
+  if (!force && cached && cached.engineId === analysisEngineId &&
+      cached.movetime >= analysisMovetime && cached.multipv >= analysisMultiPv) {
+    analysisLines = cached.lines.slice(0, analysisMultiPv);
+    analysisDepth = cached.depth;
+    analysisNodes = cached.nodes;
+    renderEnginePanel();
+    renderMarks();
+    return;
+  }
+
+  let reqMovetime = analysisMovetime;
+  if (deeper) {
+    const prevMt = (cached && cached.engineId === analysisEngineId && cached.multipv === analysisMultiPv)
+      ? (cached.movetime || analysisMovetime)
+      : analysisMovetime;
+    reqMovetime = Math.min(300000, Math.max(prevMt * 3, analysisMovetime * 3, 15000));
+  }
+
+  const preserveExisting = deeper && Boolean(
+    cached && cached.engineId === analysisEngineId && cached.multipv === analysisMultiPv && analysisLines.length > 0
+  );
+  const minDepth = preserveExisting ? analysisDepth : 0;
+
+  if (!preserveExisting) {
+    analysisLines = [];
+    analysisDepth = 0;
+    analysisNodes = 0;
+  }
+  analysisRunning = true;
+  analysisDeepening = deeper;
+  renderEnginePanel();
+
+  analysisDebounce = setTimeout(async () => {
+    if (mode !== "analysis" || analysisNode !== targetNode || !analysisEngineId) return;
+    const controller = new AbortController();
+    analysisAbort = controller;
+    const fen = chess.fen(analysisRoot.position);
+    const actions = analysisLib.pathActions(targetNode);
+    const pieceCount = targetNode.position.board.reduce((n, p) => n + (p ? 1 : 0), 0);
+
+    try {
+      const response = await fetch("/api/analyze/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          engine: analysisEngineId,
+          fen,
+          actions,
+          pieceCount,
+          multipv: analysisMultiPv,
+          movetime: reqMovetime,
+          threads: analysisThreads,
+        }),
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (analysisAbort !== controller) return;
+        buf += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf("\n\n")) !== -1) {
+          const chunk = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          for (const raw of chunk.split("\n")) {
+            if (!raw.startsWith("data: ")) continue;
+            let payload;
+            try { payload = JSON.parse(raw.slice(6)); } catch { continue; }
+            if (Array.isArray(payload.lines) && payload.lines.length) {
+              if (!preserveExisting || (payload.depth ?? 0) > minDepth) {
+                targetNode.eval = {
+                  engineId: analysisEngineId,
+                  multipv: analysisMultiPv,
+                  movetime: reqMovetime,
+                  depth: payload.depth ?? 0,
+                  nodes: payload.nodes ?? 0,
+                  lines: payload.lines,
+                };
+                if (analysisNode === targetNode && mode === "analysis") {
+                  analysisLines = payload.lines;
+                  analysisDepth = payload.depth ?? 0;
+                  analysisNodes = payload.nodes ?? 0;
+                  renderEnginePanel();
+                  renderMarks();
+                  updateAnalysisTreeEval(targetNode);
+                }
+              }
+            }
+            if (payload.done && analysisNode === targetNode && mode === "analysis") {
+              if (preserveExisting && targetNode.eval) {
+                targetNode.eval.movetime = Math.max(targetNode.eval.movetime || 0, reqMovetime);
+              }
+              analysisRunning = false;
+              analysisDeepening = false;
+              renderEnginePanel();
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      if (analysisNode === targetNode && mode === "analysis") {
+        analysisRunning = false;
+        analysisDeepening = false;
+        $("analysis-meta").textContent = err?.message || "Analysis error";
+      }
+    } finally {
+      if (analysisAbort === controller) {
+        analysisAbort = null;
+        analysisRunning = false;
+        analysisDeepening = false;
+        if (analysisNode === targetNode && mode === "analysis") renderEnginePanel();
+      }
+    }
+  }, 80);
+}
+
+function selectAnalysisNode(nextNode, transition) {
+  if (!nextNode || nextNode === analysisNode) return;
+  closeTreeMenu();
+  analysisNode = nextNode;
+  selection = null;
+  render(transition);
+  triggerAnalysis();
+}
+
+function openAnalysisWithRoot(root, targetNode = root, description = "") {
+  cancelBotMove();
+  cancelEditorDrag();
+  analysisRoot = root;
+  analysisNode = targetNode;
+  selection = null;
+  mode = "analysis";
+  $("analysis-description").textContent = description;
+  render();
+  triggerAnalysis();
+}
+
+function openAnalysis() {
+  if (mode === "analysis") return;
+  cancelBotMove();
+  cancelEditorDrag();
+  selection = null;
+  mode = "analysis";
+  render();
+  triggerAnalysis();
+}
+
+function closeTreeMenu() {
+  treeMenuNode = null;
+  $("tree-menu").hidden = true;
+}
+
+function openTreeMenu(node, x, y) {
+  treeMenuNode = node;
+  const menu = $("tree-menu");
+  const isMain = analysisLib ? analysisLib.isMainline(node) : true;
+  menu.querySelector('[data-tree-cmd="promote-main"]').disabled = isMain || !node.parent;
+  menu.querySelector('[data-tree-cmd="promote-one"]').disabled = isMain || !node.parent;
+  menu.querySelector('[data-tree-cmd="delete"]').disabled = !node.parent;
+  menu.hidden = false;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, vw - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, vh - rect.height - 8))}px`;
+}
+
 function render(transition) {
   clearMarks();
+  closeTreeMenu();
   finishMovement?.();
+  if (mode !== "analysis") stopAnalysisStream();
   const movement = movementGeometry(transition);
   const editing = mode === "editor";
+  const analyzingMode = mode === "analysis";
   document.querySelector(".workspace").dataset.mode = mode;
-  for (const panel of ["play", "editor"]) {
+  for (const panel of ["play", "editor", "analysis"]) {
     const active = panel === mode;
     $(`${panel}-panel`).hidden = !active;
     $(`nav-${panel}`).classList.toggle("active", active);
@@ -648,12 +1348,20 @@ function render(transition) {
   $("bottom-tray").hidden = !editing;
   $("pgn-tab").hidden = editing;
   $("export-states").hidden = editing;
-  document.title = `MMChess 4.14 · ${editing ? "Board editor" : "Local play"}`;
+  document.title = `MMChess 4.14 · ${editing ? "Board editor" : analyzingMode ? "Analysis board" : "Local play"}`;
   renderBoard();
-  if (editing) renderEditor();
-  else {
+  if (editing) {
+    renderEditor();
+    $("eval-bar").hidden = true;
+  } else {
     renderPlayers();
-    renderGame();
+    if (analyzingMode) {
+      renderAnalysisTree();
+      renderEnginePanel();
+    } else {
+      renderGame();
+      $("eval-bar").hidden = true;
+    }
   }
   renderNotation();
   renderBook();
@@ -673,6 +1381,16 @@ function replaceGame(entries, transition) {
 
 function makeAction(action, animate = true) {
   const transition = animate ? { action } : undefined;
+  if (mode === "analysis" && analysisLib) {
+    const nextNode = analysisLib.playMove(analysisNode, action, chess);
+    analysisNode = nextNode;
+    selection = null;
+    render(transition);
+    if (nextNode.status.result === "*") playActionSound(action);
+    else playSound("game-end");
+    triggerAnalysis();
+    return;
+  }
   replaceGame(chess.play(game.slice(0, cursor + 1), action), transition);
   if (currentEntry().status.result === "*") playActionSound(action);
   else playSound("game-end");
@@ -903,7 +1621,7 @@ board.addEventListener("pointerdown", event => {
     return;
   }
 
-  if (mode !== "play" || event.button !== 2 || markGesture || dragSource) return;
+  if (!isBoardPlayableMode() || event.button !== 2 || markGesture || dragSource) return;
   const cell = event.target.closest("[data-square]");
   if (!cell) return;
   event.preventDefault();
@@ -996,7 +1714,7 @@ document.addEventListener("pointercancel", event => {
 });
 
 board.addEventListener("click", event => {
-  if (mode !== "play") return;
+  if (!isBoardPlayableMode()) return;
   const cell = event.target.closest("[data-square]");
   if (!cell || event.button !== 0) return;
   const square = Number(cell.dataset.square);
@@ -1063,7 +1781,7 @@ board.addEventListener("keydown", event => {
 });
 
 table.addEventListener("dragstart", event => {
-  if (mode !== "play" || markGesture) {
+  if (!isBoardPlayableMode() || markGesture) {
     event.preventDefault();
     return;
   }
@@ -1089,7 +1807,7 @@ function highlightDrag(cell) {
 }
 
 board.addEventListener("dragover", event => {
-  if (mode !== "play") return;
+  if (!isBoardPlayableMode()) return;
   const cell = event.target.closest(".target");
   highlightDrag(dragSource !== null ? cell : null);
   if (dragSource !== null && cell) {
@@ -1099,11 +1817,11 @@ board.addEventListener("dragover", event => {
 });
 
 board.addEventListener("dragleave", event => {
-  if (mode === "play" && !board.contains(event.relatedTarget)) highlightDrag(null);
+  if (isBoardPlayableMode() && !board.contains(event.relatedTarget)) highlightDrag(null);
 });
 
 board.addEventListener("drop", event => {
-  if (mode !== "play" || dragSource === null) return;
+  if (!isBoardPlayableMode() || dragSource === null) return;
   event.preventDefault();
   const cell = event.target.closest("[data-square]");
   highlightDrag(null);
@@ -1117,6 +1835,7 @@ document.addEventListener("dragend", () => {
 });
 
 $("nav-editor").addEventListener("click", openEditor);
+$("nav-analysis").addEventListener("click", openAnalysis);
 $("nav-play").addEventListener("click", () => {
   if (mode === "play") return;
   cancelEditorDrag();
@@ -1166,7 +1885,7 @@ $("resign-dialog").addEventListener("close", event => {
   playSound("game-end");
 });
 
-soundToggle.addEventListener("click", () => {
+function toggleSound() {
   soundEnabled = !soundEnabled;
   if (!soundEnabled) Object.values(sounds).forEach(sound => sound.pause());
   try {
@@ -1175,7 +1894,10 @@ soundToggle.addEventListener("click", () => {
     // The toggle still works for the current page.
   }
   renderSoundToggle();
-});
+}
+
+soundToggle.addEventListener("click", toggleSound);
+$("analysis-sound-toggle").addEventListener("click", toggleSound);
 
 function flipBoard() {
   finishMovement?.();
@@ -1183,6 +1905,7 @@ function flipBoard() {
   orientBoard();
   if (mode === "editor") renderTrays();
   else renderPlayers();
+  renderEvalBar();
 }
 
 document.querySelectorAll(".flip").forEach(button => button.addEventListener("click", flipBoard));
@@ -1209,6 +1932,45 @@ document.addEventListener("keydown", event => {
     if (event.key === "Escape" && selection) {
       selection = null;
       renderSelection();
+    }
+    return;
+  }
+
+  if (mode === "analysis") {
+    if (event.key === "Home" || (event.shiftKey && event.key === "ArrowLeft")) {
+      event.preventDefault();
+      selectAnalysisNode(analysisRoot);
+    } else if (event.key === "End" || (event.shiftKey && event.key === "ArrowRight")) {
+      event.preventDefault();
+      let cur = analysisNode;
+      while (cur.children.length) cur = cur.children[0];
+      selectAnalysisNode(cur);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (analysisNode.parent) {
+        selectAnalysisNode(analysisNode.parent, { action: analysisNode.action, reverse: true });
+      }
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (analysisNode.children[0]) {
+        selectAnalysisNode(analysisNode.children[0], { action: analysisNode.children[0].action });
+      }
+    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && analysisLib) {
+      event.preventDefault();
+      const sib = analysisLib.siblingCycle(analysisNode, event.key === "ArrowUp" ? -1 : 1);
+      if (sib) selectAnalysisNode(sib);
+      else if (event.key === "ArrowUp" && analysisNode.parent) selectAnalysisNode(analysisNode.parent);
+      else if (event.key === "ArrowDown" && analysisNode.children[0]) selectAnalysisNode(analysisNode.children[0]);
+    } else if (event.key.toLowerCase() === "b" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      toggleBook();
+    } else if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      flipBoard();
+    } else if (event.key === "Escape") {
+      closeTreeMenu();
+      if (selection) {
+        selection = null;
+        renderSelection();
+      }
     }
     return;
   }
@@ -1256,6 +2018,130 @@ $("play-position").addEventListener("click", () => {
   }
 });
 
+$("analyze-game").addEventListener("click", () => {
+  if (!analysisLib) return;
+  const built = analysisLib.treeFromEntries(game, chess);
+  const target = built.nodes[cursor] ?? built.root;
+  openAnalysisWithRoot(built.root, target, "");
+});
+
+$("analyze-position").addEventListener("click", () => {
+  if (!analysisLib) return;
+  try {
+    const pos = chess.parseFEN(chess.fen(editor));
+    const root = analysisLib.createTree(pos, chess);
+    openAnalysisWithRoot(root, root, "Analyzing edited position.");
+  } catch (error) {
+    message("editor-message", error.message, true);
+  }
+});
+
+$("reset-analysis").addEventListener("click", () => {
+  if (!analysisLib) return;
+  const root = analysisLib.createTree(chess.startPosition(), chess);
+  openAnalysisWithRoot(root, root, "");
+});
+
+$("analysis-engine").addEventListener("change", event => {
+  analysisEngineId = event.target.value;
+  try { localStorage.setItem(engineSetting, analysisEngineId); } catch {}
+  triggerAnalysis(true);
+});
+$("analysis-multipv").addEventListener("change", event => {
+  analysisMultiPv = Number(event.target.value) || 3;
+  triggerAnalysis(true);
+});
+$("analysis-speed").addEventListener("change", event => {
+  analysisMovetime = Number(event.target.value) || 8000;
+  triggerAnalysis(true);
+});
+$("analysis-threads").addEventListener("change", event => {
+  const val = Number.parseInt(event.target.value, 10);
+  analysisThreads = (Number.isFinite(val) && val >= 1 && val <= 24) ? val : 8;
+  try { localStorage.setItem(threadsSetting, String(analysisThreads)); } catch {}
+  triggerAnalysis(true);
+});
+$("analysis-arrows-toggle").addEventListener("click", () => {
+  analysisShowArrows = !analysisShowArrows;
+  pressed($("analysis-arrows-toggle"), analysisShowArrows);
+  renderMarks();
+});
+$("analysis-rerun").addEventListener("click", () => triggerAnalysis(true));
+$("analysis-deeper").addEventListener("click", () => {
+  if (!analysisEngineId || analysisNode.status.result !== "*") return;
+  if (analysisDeepening) {
+    stopAnalysisStream(true);
+    renderEnginePanel();
+  } else {
+    triggerAnalysis(true, { deeper: true });
+  }
+});
+
+$("analysis-panel").querySelector(".history-controls").addEventListener("click", event => {
+  const step = event.target.closest("[data-astep]")?.dataset.astep;
+  if (!step) return;
+  if (step === "first") selectAnalysisNode(analysisRoot);
+  else if (step === "prev" && analysisNode.parent) selectAnalysisNode(analysisNode.parent, { action: analysisNode.action, reverse: true });
+  else if (step === "next" && analysisNode.children[0]) selectAnalysisNode(analysisNode.children[0], { action: analysisNode.children[0].action });
+  else if (step === "last") {
+    let cur = analysisNode;
+    while (cur.children.length) cur = cur.children[0];
+    selectAnalysisNode(cur);
+  }
+});
+
+$("analysis-tree").addEventListener("click", event => {
+  const btn = event.target.closest("[data-node-id]");
+  if (btn?.nodeRef) selectAnalysisNode(btn.nodeRef);
+});
+$("analysis-tree").addEventListener("contextmenu", event => {
+  const btn = event.target.closest("[data-node-id]");
+  if (!btn?.nodeRef) return;
+  event.preventDefault();
+  openTreeMenu(btn.nodeRef, event.clientX, event.clientY);
+});
+$("analysis-promote").addEventListener("click", () => {
+  if (!analysisLib || !analysisNode.parent) return;
+  analysisLib.promoteToMainline(analysisNode);
+  render();
+});
+$("analysis-delete").addEventListener("click", () => {
+  if (!analysisLib || !analysisNode.parent) return;
+  const next = analysisLib.deleteFromHere(analysisNode);
+  analysisNode = next;
+  render();
+  triggerAnalysis();
+});
+$("analysis-book-toggle").addEventListener("click", () => toggleBook());
+
+$("tree-menu").addEventListener("click", event => {
+  const cmd = event.target.closest("[data-tree-cmd]")?.dataset.treeCmd;
+  const target = treeMenuNode;
+  closeTreeMenu();
+  if (!cmd || !target || !analysisLib) return;
+  if (cmd === "promote-main") {
+    analysisLib.promoteToMainline(target);
+    render();
+  } else if (cmd === "promote-one") {
+    analysisLib.promoteOneLevel(target);
+    render();
+  } else if (cmd === "delete") {
+    let inSubtree = false;
+    for (let c = analysisNode; c; c = c.parent) {
+      if (c === target) { inSubtree = true; break; }
+    }
+    const fallback = analysisLib.deleteFromHere(target);
+    if (inSubtree) analysisNode = fallback;
+    render();
+    triggerAnalysis();
+  } else if (cmd === "copy-fen") {
+    void navigator.clipboard?.writeText(chess.fen(target.position)).catch(() => {});
+  }
+});
+document.addEventListener("click", event => {
+  if (!$("tree-menu").hidden && !event.target.closest("#tree-menu")) closeTreeMenu();
+});
+
 for (const type of ["fen", "pgn"]) {
   $(`${type}-tab`).addEventListener("click", () => {
     if (format === type) return;
@@ -1266,11 +2152,21 @@ for (const type of ["fen", "pgn"]) {
 
 function loadNotation() {
   try {
-    if (format === "pgn") replaceGame(chess.parsePGN(notationInput.value));
-    else {
+    if (format === "pgn") {
+      const entries = chess.parsePGN(notationInput.value);
+      if (mode === "analysis" && analysisLib) {
+        const built = analysisLib.treeFromEntries(entries, chess);
+        openAnalysisWithRoot(built.root, built.tail, "Loaded from PGN.");
+      } else {
+        replaceGame(entries);
+      }
+    } else {
       const position = chess.parseFEN(notationInput.value);
       if (mode === "editor") setEditorPosition(position);
-      else replaceGame(chess.startGame(position));
+      else if (mode === "analysis" && analysisLib) {
+        const root = analysisLib.createTree(position, chess);
+        openAnalysisWithRoot(root, root, "Loaded from FEN.");
+      } else replaceGame(chess.startGame(position));
     }
     message("notation-message", `${format.toUpperCase()} loaded.`);
   } catch (error) {
@@ -1326,7 +2222,7 @@ $("export-states").addEventListener("click", () => {
 createBoard();
 renderSoundToggle();
 const trainingLink = $("training-dashboard");
-const trainingRun = query.get("run") ?? query.get("review");
+const trainingRun = query.get("run") ?? query.get("review") ?? query.get("analyze");
 if (trainingRun) {
   trainingLink.href = "/?" + new URLSearchParams({ run: trainingRun });
   trainingLink.hidden = false;
@@ -1337,6 +2233,43 @@ if (trainingRun) {
     })
     .catch(() => {});
 }
+if (location.protocol === "http:" || location.protocol === "https:") {
+  fetch("/api/engines")
+    .then(r => (r.ok && r.headers.get("content-type")?.includes("application/json") ? r.json() : []))
+    .then(list => {
+      if (!Array.isArray(list) || !list.length) return;
+      analysisEngines = list;
+      const sel = $("analysis-engine");
+      const groups = new Map();
+      for (const eng of list) {
+        const opt = new Option(eng.label, eng.id);
+        if (eng.group) {
+          if (!groups.has(eng.group)) {
+            const og = document.createElement("optgroup");
+            og.label = eng.group;
+            groups.set(eng.group, og);
+            sel.append(og);
+          }
+          groups.get(eng.group).append(opt);
+        } else {
+          sel.append(opt);
+        }
+      }
+      if (analysisEngineId && list.some(e => e.id === analysisEngineId)) {
+        sel.value = analysisEngineId;
+      } else if (analysisEngineSaved && analysisEngineId === "") {
+        sel.value = "";
+      } else {
+        analysisEngineId = list[0].id;
+        sel.value = analysisEngineId;
+      }
+      if (mode === "analysis") {
+        renderEnginePanel();
+        triggerAnalysis();
+      }
+    })
+    .catch(() => {});
+}
 if (botSide) {
   $("play-title").textContent = "Play vs bot";
   $("play-description").textContent = `You play ${chess.sideName(chess.opposite(botSide))} · checkpoint ${query.get("checkpoint")}`;
@@ -1344,9 +2277,17 @@ if (botSide) {
   $("play-title").textContent = "Game review";
   $("play-description").textContent = "Loading archived game…";
 }
-if (query.get("mode") === "editor") openEditor();
-else render();
-if (reviewing) loadArchivedGame();
+if (analyzing) {
+  mode = "analysis";
+  $("analysis-description").textContent = "Loading archived game…";
+  render();
+  loadArchivedGame("analysis");
+} else if (query.get("mode") === "editor") {
+  openEditor();
+} else {
+  render();
+}
+if (reviewing) loadArchivedGame("play");
 
 async function initTablebaseSource() {
   if (!tb || tbReader) return;
@@ -1449,12 +2390,17 @@ function toggleBook(forceState) {
 async function renderBook() {
   const sidebar = document.querySelector(".sidebar");
   const toggleBtn = $("book-toggle");
+  const aToggleBtn = $("analysis-book-toggle");
   const card = $("book-card");
   const summaryEl = $("book-summary");
   const bodyEl = $("book-body");
-  const show = mode === "play" && bookOpen;
+  const show = isBoardPlayableMode() && bookOpen;
+
+  const targetHost = mode === "analysis" ? $("analysis-game-body") : $("play-panel").querySelector(".game-body");
+  if (targetHost && card.parentElement !== targetHost) targetHost.append(card);
 
   pressed(toggleBtn, bookOpen);
+  if (aToggleBtn) pressed(aToggleBtn, bookOpen);
   sidebar.dataset.book = show ? "open" : "closed";
   card.hidden = !show;
   bookHoverMark = null;
@@ -1474,7 +2420,7 @@ async function renderBook() {
     if (!tbInitPromise) {
       setBookMessage("Checking for local tablebases…");
       tbInitPromise = initTablebaseSource().finally(() => {
-        if (bookOpen && mode === "play") renderBook();
+        if (bookOpen && isBoardPlayableMode()) renderBook();
       });
       return;
     }
@@ -1530,7 +2476,7 @@ async function renderBook() {
     setBookMessage(err?.message || "Failed to read tablebase block.");
     return;
   }
-  if (reqId !== bookReqId || !bookOpen || mode !== "play") return;
+  if (reqId !== bookReqId || !bookOpen || !isBoardPlayableMode()) return;
 
   if (!analysis.supported) {
     setBookMessage("Not in tablebase.");

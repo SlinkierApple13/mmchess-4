@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>MMChess 4.14 · Online Play & WASM Analysis</title>
+  <link rel="icon" href="images/king_light.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    try {
+      const t = localStorage.getItem("mmchess-theme");
+      if (t === "light") document.documentElement.dataset.theme = "light";
+    } catch {}
+  </script>
+  <script defer src="rules.js"></script>
+  <script defer src="vendor/fzstd.js"></script>
+  <script defer src="tablebase.js"></script>
+  <script defer src="analysis.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-flip" viewBox="0 0 24 24"><path d="M8 19V5m-4 4 4-4 4 4m4-4v14m-4-4 4 4 4-4"/></symbol>
+    <symbol id="icon-sound" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m3-8a7 7 0 0 1 0 10"/></symbol>
+    <symbol id="icon-muted" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 10l4 4m0-4-4 4"/></symbol>
+    <symbol id="icon-first" viewBox="0 0 24 24"><path d="M6 6v12m12-12-6 6 6 6"/></symbol>
+    <symbol id="icon-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-last" viewBox="0 0 24 24"><path d="M18 6v12M6 6l6 6-6 6"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14"/></symbol>
+    <symbol id="icon-pointer" viewBox="0 0 24 24"><path d="m5 3 6.2 16.5 2.6-5.7 5.7-2.6zM14 14l5 5"/></symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></symbol>
+    <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+    <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="icon-clear" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+    <symbol id="icon-royals" viewBox="0 0 24 24"><path d="m3 18 2-10 4.5 4.5L12 5l2.5 7.5L19 8l2 10z"/><path d="M4 21h16"/></symbol>
+    <symbol id="icon-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-flag" viewBox="0 0 24 24"><path d="M5 4v17M5 5h11l-2 4.5 2 4.5H5"/></symbol>
+    <symbol id="icon-analyze" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></symbol>
+    <symbol id="icon-promote" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+    <symbol id="icon-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></symbol>
+    <symbol id="icon-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="icon-trophy" viewBox="0 0 24 24"><path d="M6 9H4a2 2 0 0 1-2-2V5h4m12 4h2a2 2 0 0 0 2-2V5h-4M6 4h12v6a6 6 0 0 1-12 0V4zm6 12v4m-4 0h8"/></symbol>
+    <symbol id="icon-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="/" id="brand-link" class="brand"><img src="images/king_light.svg" alt="">MMChess <span>4.14</span></a>
+      <nav aria-label="Main navigation">
+        <button id="nav-lobby" class="nav-button active" aria-pressed="true">Play</button>
+        <button id="nav-ai" class="nav-button" aria-pressed="false">Play AI</button>
+        <button id="nav-analysis" class="nav-button" aria-pressed="false">Analysis</button>
+        <button id="nav-editor" class="nav-button" aria-pressed="false">Editor</button>
+        <button id="nav-players" class="nav-button" aria-pressed="false">Players</button>
+        <a class="nav-button" href="rules/mmchess-4.14.pdf" target="_blank" rel="noopener">Rules</a>
+      </nav>
+      <div class="topbar-right">
+        <span id="conn-dot" class="conn-dot" title="Server connection status"></span>
+        <button id="theme-toggle" class="icon-button top-icon" title="Toggle light/dark theme" aria-label="Toggle theme"><svg class="icon"><use href="#icon-sun"/></svg></button>
+        <div id="auth-area" class="auth-area">
+          <button id="auth-open-btn" class="button primary small">Sign in</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div id="toast-banner" class="toast" hidden role="status" aria-live="polite"></div>
+
+  <!-- LOBBY VIEW (Lichess + Ludex 3-column layout) -->
+  <main id="lobby-view" class="lobby-grid">
+    <aside class="lobby-col lobby-left">
+      <div class="card lobby-intro">
+        <h2>MMChess 4.14</h2>
+        <p>Play online on the 9×10 dual-royal board, challenge the in-browser <strong>MMNNUE05</strong> WebAssembly engine, or analyze with hosted 3–4pc endgame tablebases.</p>
+        <div class="lobby-stats">
+          <div><strong id="stat-online">—</strong><span>online</span></div>
+          <div><strong id="stat-active">—</strong><span>live games</span></div>
+          <div><strong id="stat-total">—</strong><span>games played</span></div>
+        </div>
+      </div>
+
+      <div class="card lobby-profile-card" id="lobby-account-card">
+        <div id="guest-card-body">
+          <label class="field-label" for="guest-name-input">Playing as guest</label>
+          <input id="guest-name-input" class="text-input" type="text" maxlength="18" placeholder="Guest nickname">
+          <p class="muted-note">Create a free account for Elo ratings, persistent games, and cross-device seats.</p>
+          <div class="card-actions">
+            <button id="lobby-login-btn" class="button primary small">Sign in</button>
+            <button id="lobby-register-btn" class="button small">Register</button>
+          </div>
+        </div>
+        <div id="user-card-body" hidden>
+          <div class="user-card-head">
+            <strong id="user-card-name">—</strong>
+            <span id="user-card-rating" class="rating-pill">1500</span>
+          </div>
+          <p id="user-card-record" class="muted-note">0 games · 0W / 0D / 0L</p>
+          <div class="card-actions">
+            <button id="user-card-profile" class="button small">My profile</button>
+            <button id="user-card-logout" class="button small">Sign out</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card lobby-links">
+        <a href="rules/mmchess-4.14.pdf" target="_blank" rel="noopener">Official rulebook (PDF)</a>
+        <button type="button" class="link-btn" id="lobby-open-local">Local pass-and-play</button>
+      </div>
+    </aside>
+
+    <section class="lobby-col lobby-center">
+      <div class="card lobby-main-card">
+        <div class="lobby-tabs" role="tablist">
+          <button type="button" id="tab-quick" class="lobby-tab active" role="tab" aria-selected="true">Quick pairing</button>
+          <button type="button" id="tab-seeks" class="lobby-tab" role="tab" aria-selected="false">Lobby <span id="seek-count-badge" class="tab-badge">0</span></button>
+          <button type="button" id="tab-ongoing" class="lobby-tab" role="tab" aria-selected="false">Live <span id="ongoing-count-badge" class="tab-badge">0</span></button>
+        </div>
+
+        <div id="panel-quick" class="lobby-tab-panel">
+          <div class="quick-opts">
+            <div class="segmented small" role="group" aria-label="Game type">
+              <button type="button" id="qp-casual" class="seg-button" aria-pressed="true">Casual</button>
+              <button type="button" id="qp-rated" class="seg-button" aria-pressed="false">Rated</button>
+            </div>
+            <span id="qp-hint" class="muted-note">Sign in to play Rated</span>
+          </div>
+          <div id="qp-status" class="seek-banner" hidden>
+            <span id="qp-status-text">Waiting for an opponent…</span>
+            <button type="button" id="qp-cancel" class="button small">Cancel</button>
+          </div>
+          <div class="pool-grid">
+            <button type="button" class="pool-tile" data-base="180" data-inc="2"><strong>3+2</strong><span>Blitz</span></button>
+            <button type="button" class="pool-tile" data-base="300" data-inc="3"><strong>5+3</strong><span>Blitz</span></button>
+            <button type="button" class="pool-tile" data-base="600" data-inc="5"><strong>10+5</strong><span>Rapid</span></button>
+            <button type="button" class="pool-tile" data-base="900" data-inc="10"><strong>15+10</strong><span>Rapid</span></button>
+            <button type="button" class="pool-tile" data-base="1800" data-inc="20"><strong>30+20</strong><span>Classical</span></button>
+            <button type="button" class="pool-tile custom" id="qp-custom"><strong>Custom</strong><span>Choose clock</span></button>
+          </div>
+        </div>
+
+        <div id="panel-seeks" class="lobby-tab-panel" hidden>
+          <div id="seeks-list" class="lobby-list">
+            <p class="empty-list">No open challenges right now. Create one or pick a Quick pairing pool.</p>
+          </div>
+        </div>
+
+        <div id="panel-ongoing" class="lobby-tab-panel" hidden>
+          <div id="ongoing-list" class="lobby-list">
+            <p class="empty-list">No live games right now.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card lobby-recent-card">
+        <div class="card-head-row">
+          <h3>Recent games</h3>
+          <button type="button" class="link-btn" id="recent-refresh">Refresh</button>
+        </div>
+        <div id="recent-games-list" class="lobby-list compact">
+          <p class="empty-list">Loading recent games…</p>
+        </div>
+      </div>
+    </section>
+
+    <aside class="lobby-col lobby-right">
+      <button type="button" id="btn-create-game" class="button primary cta-btn"><svg class="icon"><use href="#icon-plus"/></svg>Create a game</button>
+      <button type="button" id="btn-play-friend" class="button cta-btn"><svg class="icon"><use href="#icon-link"/></svg>Play with a friend</button>
+      <button type="button" id="btn-play-ai" class="button cta-btn"><svg class="icon"><use href="#icon-cpu"/></svg>Play vs Computer</button>
+      <button type="button" id="btn-open-analysis" class="button cta-btn"><svg class="icon"><use href="#icon-analyze"/></svg>Analysis board</button>
+      <button type="button" id="btn-open-editor" class="button cta-btn"><svg class="icon"><use href="#icon-royals"/></svg>Board editor</button>
+      <div class="card lobby-mini-card">
+        <h3><svg class="icon"><use href="#icon-trophy"/></svg>Top players</h3>
+        <div id="lobby-top-players" class="mini-leaderboard">
+          <p class="empty-list">No rated games yet.</p>
+        </div>
+        <button type="button" class="link-btn" id="lobby-see-all-players">Full leaderboard →</button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- PLAYERS / PROFILE VIEW -->
+  <main id="players-view" class="players-wrap" hidden>
+    <div id="leaderboard-section">
+      <div class="section-title">
+        <div><h1>Leaderboard</h1><p id="lb-subtitle"></p></div>
+        <button type="button" id="lb-refresh" class="button small">Refresh</button>
+      </div>
+      <div class="card table-card">
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Player</th><th>Rating</th><th>Games</th><th>W / D / L</th></tr></thead>
+          <tbody id="leaderboard-body"><tr><td colspan="5" class="empty-cell">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="profile-section" hidden>
+      <div class="section-title">
+        <div><h1 id="profile-name">Player</h1><p id="profile-summary"></p></div>
+        <button type="button" id="profile-back" class="button small">← All players</button>
+      </div>
+      <div class="card profile-stats-grid" id="profile-stats"></div>
+      <div class="card table-card">
+        <div class="card-head-row"><h3 id="profile-games-title">Games</h3></div>
+        <table class="data-table">
+          <thead><tr><th>Date</th><th>Match</th><th>Clock</th><th>Result</th><th></th></tr></thead>
+          <tbody id="profile-games-body"><tr><td colspan="5" class="empty-cell">No games yet.</td></tr></tbody>
+        </table>
+        <div id="profile-games-footer" class="table-footer" hidden>
+          <button type="button" id="profile-load-more" class="button small">Load more games</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- BOARD WORKSPACE (Play / Online / AI / Analysis / Editor) -->
+  <main id="workspace-view" class="workspace" hidden>
+    <section class="table" aria-label="Chessboard and players">
+      <div id="top-player" class="player"></div>
+      <div id="top-tray" class="editor-tray" aria-label="Top piece tray" hidden></div>
+      <div class="board-stage">
+        <div id="eval-bar" class="eval-bar" aria-label="Engine evaluation bar" hidden>
+          <div id="eval-bar-fill" class="eval-bar-fill"></div>
+          <span id="eval-score-top" class="eval-bar-score top"></span>
+          <span id="eval-score-bottom" class="eval-bar-score bottom">0.00</span>
+        </div>
+        <div id="board" class="board" role="group" aria-label="Nine by ten chessboard">
+          <svg id="board-marks" class="board-marks" viewBox="0 0 9 10" aria-hidden="true"></svg>
+        </div>
+      </div>
+      <div id="bottom-player" class="player"></div>
+      <div id="bottom-tray" class="editor-tray" aria-label="Bottom piece tray" hidden></div>
+    </section>
+
+    <aside class="sidebar" aria-label="Board controls">
+      <section id="play-panel">
+        <div class="section-title">
+          <div><h1 id="play-title">Local play</h1><p id="play-description"></p></div>
+          <div class="title-actions">
+            <button id="analyze-game" class="button small" title="Open in WASM Analysis board"><svg class="icon"><use href="#icon-analyze"/></svg>Analyze</button>
+            <button id="new-game" class="button small"><svg class="icon"><use href="#icon-plus"/></svg>New</button>
+          </div>
+        </div>
+
+        <div id="ai-config-bar" class="card ai-config-bar" hidden>
+          <label>Level <select id="ai-level">
+            <option value="1">1 · Beginner</option>
+            <option value="2">2 · Casual</option>
+            <option value="3" selected>3 · Club</option>
+            <option value="4">4 · Master</option>
+            <option value="5">5 · Max</option>
+          </select></label>
+          <label>Side <select id="ai-side">
+            <option value="w" selected>White</option>
+            <option value="b">Black</option>
+            <option value="random">Random</option>
+          </select></label>
+          <button type="button" id="ai-start-btn" class="button primary small">Start</button>
+        </div>
+
+        <div id="draw-offer-bar" class="card offer-bar" hidden>
+          <span id="draw-offer-text">Opponent offers a draw.</span>
+          <div class="offer-actions">
+            <button type="button" id="draw-accept-btn" class="button primary small">Accept</button>
+            <button type="button" id="draw-decline-btn" class="button small">Decline</button>
+          </div>
+        </div>
+
+        <div class="card game-card">
+          <div class="game-status">
+            <div id="status" aria-live="polite"></div>
+            <div id="counter" class="counter" title="Consecutive plies without a capture or pawn move"></div>
+          </div>
+          <div class="game-body">
+            <div class="move-pane">
+              <div class="move-header"><span>№</span><span>White</span><span>Black</span></div>
+              <div id="move-list" class="move-list" aria-label="Move history"></div>
+            </div>
+            <section id="book-card" class="book-pane" aria-label="Endgame tablebase book" hidden>
+              <div class="book-header">
+                <span class="book-title"><svg class="icon"><use href="#icon-book"/></svg>Tablebase</span>
+                <span id="book-source" class="book-source"></span>
+                <div class="book-tools">
+                  <button id="book-folder" class="book-tool" title="Choose local tablebase folder" aria-label="Choose tablebase folder"><svg class="icon"><use href="#icon-folder"/></svg></button>
+                  <button id="book-close" class="book-tool" title="Close book" aria-label="Close book"><svg class="icon"><use href="#icon-close"/></svg></button>
+                </div>
+              </div>
+              <div id="book-summary" class="book-summary" hidden></div>
+              <div id="book-body" class="book-body"></div>
+              <input id="tb-folder-input" type="file" webkitdirectory multiple hidden>
+            </section>
+          </div>
+          <div class="history-controls" aria-label="Replay controls">
+            <button class="icon-button" data-step="first" title="First position" aria-label="First position"><svg class="icon"><use href="#icon-first"/></svg></button>
+            <button class="icon-button" data-step="prev" title="Previous position" aria-label="Previous position"><svg class="icon"><use href="#icon-prev"/></svg></button>
+            <button class="icon-button" data-step="next" title="Next position" aria-label="Next position"><svg class="icon"><use href="#icon-next"/></svg></button>
+            <button class="icon-button" data-step="last" title="Latest position" aria-label="Latest position"><svg class="icon"><use href="#icon-last"/></svg></button>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="abort-btn" class="button" hidden>Abort</button>
+          <button id="draw" class="button">Draw</button>
+          <button id="resign" class="button" title="Resign game"><svg class="icon"><use href="#icon-flag"/></svg>Resign</button>
+          <button id="rematch-btn" class="button primary" hidden>Rematch</button>
+          <button id="book-toggle" class="button" aria-label="Endgame tablebase book" aria-pressed="false" title="Endgame tablebase book [B]"><svg class="icon"><use href="#icon-book"/></svg>Book</button>
+          <button id="sound-toggle" class="button" aria-label="Sound effects" aria-pressed="true" title="Mute sound effects"><svg class="icon"><use href="#icon-sound"/></svg></button>
+          <button class="button flip" aria-label="Flip board" title="Flip board"><svg class="icon"><use href="#icon-flip"/></svg></button>
+        </div>
+      </section>
+
+      <section id="editor-panel" hidden>
+        <div class="section-title">
+          <div><h1>Board editor</h1></div>
+          <button class="button flip" aria-label="Flip board" title="Flip board [F]"><svg class="icon"><use href="#icon-flip"/></svg></button>
+        </div>
+        <div class="card editor-card">
+          <div class="editor-group">
+            <span class="editor-label">Side to move</span>
+            <div class="segmented" role="group" aria-label="Side to move">
+              <button type="button" id="editor-side-w" class="seg-button" data-side="w" aria-pressed="true"><img src="images/king_light.svg" alt="">White</button>
+              <button type="button" id="editor-side-b" class="seg-button" data-side="b" aria-pressed="false"><img src="images/king_dark.svg" alt="">Black</button>
+            </div>
+          </div>
+          <div class="editor-group">
+            <span class="editor-label">Board setup</span>
+            <div class="preset-grid">
+              <button type="button" id="reset-editor" class="button"><svg class="icon"><use href="#icon-reset"/></svg>Standard</button>
+              <button type="button" id="clear-editor" class="button"><svg class="icon"><use href="#icon-clear"/></svg>Clear</button>
+              <button type="button" id="royals-editor" class="button"><svg class="icon"><use href="#icon-royals"/></svg>Royals</button>
+              <button type="button" class="button flip"><svg class="icon"><use href="#icon-flip"/></svg>Flip</button>
+            </div>
+          </div>
+          <div class="editor-group editor-history">
+            <button type="button" id="editor-undo" class="button" title="Undo [Ctrl+Z]"><svg class="icon"><use href="#icon-undo"/></svg>Undo</button>
+            <button type="button" id="editor-redo" class="button" title="Redo [Ctrl+Y]"><svg class="icon"><use href="#icon-redo"/></svg>Redo</button>
+          </div>
+        </div>
+        <div class="editor-actions-grid">
+          <button type="button" id="play-position" class="button primary editor-play">Play locally</button>
+          <button type="button" id="play-ai-position" class="button editor-play"><svg class="icon"><use href="#icon-cpu"/></svg>Play AI</button>
+          <button type="button" id="analyze-position" class="button editor-analyze"><svg class="icon"><use href="#icon-analyze"/></svg>Analyze</button>
+        </div>
+        <p id="editor-message" class="message" aria-live="polite" hidden></p>
+      </section>
+
+      <section id="analysis-panel" hidden>
+        <div class="section-title">
+          <div><h1>Analysis board</h1><p id="analysis-description"></p></div>
+          <div class="title-actions">
+            <button type="button" id="analysis-annotate" class="button small" title="Run in-browser WASM annotation across the mainline">Annotate</button>
+            <button type="button" id="reset-analysis" class="button small"><svg class="icon"><use href="#icon-reset"/></svg>Reset</button>
+          </div>
+        </div>
+
+        <div class="card engine-card">
+          <div class="engine-head">
+            <button type="button" id="analysis-engine-toggle" class="button mini-toggle engine-on" aria-pressed="true">WASM On</button>
+            <span id="analysis-meta" class="engine-meta">Loading WASM…</span>
+            <button type="button" id="analysis-deeper" class="button engine-plus" title="Continue deeper evaluation" aria-label="Continue deeper evaluation" aria-pressed="false">+</button>
+          </div>
+          <div id="analysis-toolbar" class="engine-toolbar">
+            <label>Lines <select id="analysis-multipv" aria-label="Number of engine lines">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="5">5</option>
+            </select></label>
+            <label>Time <select id="analysis-speed" aria-label="Analysis time per move">
+              <option value="1000">1s</option>
+              <option value="3000">3s</option>
+              <option value="8000" selected>8s</option>
+              <option value="15000">15s</option>
+            </select></label>
+            <label title="WASM worker threads (requires cross-origin isolation)">Thr <select id="analysis-threads" aria-label="Engine CPU threads">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="4" selected>4</option>
+              <option value="6">6</option>
+              <option value="8">8</option>
+            </select></label>
+            <button type="button" id="analysis-arrows-toggle" class="button mini-toggle" aria-pressed="true" title="Show engine arrows on board">Arrows</button>
+            <button type="button" id="analysis-rerun" class="button mini-toggle" title="Re-run engine evaluation">Re-eval</button>
+          </div>
+          <div id="analysis-lines" class="pv-lines"></div>
+        </div>
+
+        <div class="card game-card">
+          <div class="game-status">
+            <div id="analysis-status" aria-live="polite"></div>
+            <div id="analysis-counter" class="counter" title="Consecutive plies without a capture or pawn move"></div>
+          </div>
+          <div id="analysis-summary" class="analysis-summary" hidden></div>
+          <div id="analysis-game-body" class="game-body analysis-game-body">
+            <div id="analysis-move-pane" class="move-pane">
+              <div class="move-header"><span>№</span><span>White</span><span>Black</span></div>
+              <div id="analysis-tree" class="move-list move-tree" aria-label="Analysis move tree"></div>
+            </div>
+          </div>
+          <div class="history-controls" aria-label="Analysis replay controls">
+            <button type="button" class="icon-button" data-astep="first" title="Start of tree [Home]" aria-label="Start of tree"><svg class="icon"><use href="#icon-first"/></svg></button>
+            <button type="button" class="icon-button" data-astep="prev" title="Previous move [Left]" aria-label="Previous move"><svg class="icon"><use href="#icon-prev"/></svg></button>
+            <button type="button" class="icon-button" data-astep="next" title="Next move [Right]" aria-label="Next move"><svg class="icon"><use href="#icon-next"/></svg></button>
+            <button type="button" class="icon-button" data-astep="last" title="End of branch [End]" aria-label="End of branch"><svg class="icon"><use href="#icon-last"/></svg></button>
+          </div>
+        </div>
+
+        <div class="action-row analysis-actions">
+          <button type="button" id="analysis-promote" class="button" title="Promote current variation to main line"><svg class="icon"><use href="#icon-promote"/></svg>Promote</button>
+          <button type="button" id="analysis-delete" class="button" title="Delete from current move"><svg class="icon"><use href="#icon-trash"/></svg>Delete</button>
+          <button type="button" id="analysis-book-toggle" class="button" aria-pressed="false" title="Endgame tablebase book [B]"><svg class="icon"><use href="#icon-book"/></svg>Book</button>
+          <button type="button" id="analysis-sound-toggle" class="button" aria-label="Sound effects" aria-pressed="true" title="Mute sound effects"><svg class="icon"><use href="#icon-sound"/></svg></button>
+          <button type="button" class="button flip" aria-label="Flip board [F]" title="Flip board [F]"><svg class="icon"><use href="#icon-flip"/></svg></button>
+        </div>
+      </section>
+
+      <section class="card notation" aria-label="Position and game notation">
+        <div class="notation-tabs" aria-label="Notation format">
+          <button id="fen-tab" class="active" aria-pressed="true">FEN</button>
+          <button id="pgn-tab" aria-pressed="false">PGN</button>
+        </div>
+        <div class="notation-body">
+          <label id="notation-label" class="sr-only" for="notation-input">Position FEN</label>
+          <textarea id="notation-input" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="notation-help"></textarea>
+          <p id="notation-message" class="message" aria-live="polite" hidden></p>
+          <div class="notation-actions">
+            <button id="load-notation" class="button small">Load FEN</button>
+            <button id="copy-notation" class="button small"><svg class="icon"><use href="#icon-copy"/></svg>Copy</button>
+            <button id="export-states" class="button small" title="Export PGN with the FEN after every move"><svg class="icon"><use href="#icon-download"/></svg>Export</button>
+          </div>
+          <details class="notation-guide">
+            <summary>Notation guide</summary>
+            <p id="notation-help"></p>
+          </details>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="tree-menu" class="tree-menu" role="menu" hidden>
+    <div class="tree-nag-row" role="group" aria-label="Move annotation">
+      <button type="button" data-tree-nag="!!" class="nag-btn nag-brilliant" title="Brilliant move">!!</button>
+      <button type="button" data-tree-nag="!" class="nag-btn nag-good" title="Good move">!</button>
+      <button type="button" data-tree-nag="!?" class="nag-btn nag-interesting" title="Interesting move">!?</button>
+      <button type="button" data-tree-nag="?!" class="nag-btn nag-inaccuracy" title="Inaccuracy">?!</button>
+      <button type="button" data-tree-nag="?" class="nag-btn nag-mistake" title="Mistake">?</button>
+      <button type="button" data-tree-nag="??" class="nag-btn nag-blunder" title="Blunder">??</button>
+      <button type="button" data-tree-nag="" class="nag-btn nag-clear" title="Clear annotation">×</button>
+    </div>
+    <div class="tree-menu-sep"></div>
+    <button type="button" role="menuitem" data-tree-cmd="promote-main">Promote to main line</button>
+    <button type="button" role="menuitem" data-tree-cmd="promote-one">Promote one level</button>
+    <button type="button" role="menuitem" data-tree-cmd="delete">Delete from here</button>
+    <button type="button" role="menuitem" data-tree-cmd="copy-fen">Copy FEN</button>
+  </div>
+
+  <!-- MODALS -->
+  <dialog id="auth-dialog" aria-labelledby="auth-dialog-title">
+    <form id="auth-form">
+      <div class="modal-head">
+        <h2 id="auth-dialog-title">Sign in</h2>
+        <button type="button" class="icon-button" data-close-dialog="auth-dialog" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
+      </div>
+      <div class="segmented small modal-tabs">
+        <button type="button" id="auth-tab-login" class="seg-button" aria-pressed="true">Sign in</button>
+        <button type="button" id="auth-tab-register" class="seg-button" aria-pressed="false">Register</button>
+      </div>
+      <label class="field-label" for="auth-username">Username</label>
+      <input id="auth-username" class="text-input" type="text" autocomplete="username" minlength="3" maxlength="20" required>
+      <label class="field-label" for="auth-password">Password</label>
+      <input id="auth-password" class="text-input" type="password" autocomplete="current-password" minlength="6" maxlength="128" required>
+      <p id="auth-error" class="message error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button" data-close-dialog="auth-dialog">Cancel</button>
+        <button type="submit" id="auth-submit-btn" class="button primary">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="create-game-dialog" aria-labelledby="create-game-title">
+    <form id="create-game-form">
+      <div class="modal-head">
+        <h2 id="create-game-title">Create a game</h2>
+        <button type="button" class="icon-button" data-close-dialog="create-game-dialog" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
+      </div>
+      <div class="modal-row">
+        <label>Minutes per side <input id="cg-min" class="text-input" type="number" min="1" max="60" value="5"></label>
+        <label>Increment (sec) <input id="cg-inc" class="text-input" type="number" min="0" max="60" value="3"></label>
+      </div>
+      <span class="field-label">Variant mode</span>
+      <div class="segmented small">
+        <button type="button" id="cg-casual" class="seg-button" aria-pressed="true">Casual</button>
+        <button type="button" id="cg-rated" class="seg-button" aria-pressed="false">Rated</button>
+      </div>
+      <span class="field-label">Your color</span>
+      <div class="segmented small">
+        <button type="button" class="seg-button cg-color" data-color="random" aria-pressed="true">Random</button>
+        <button type="button" class="seg-button cg-color" data-color="w" aria-pressed="false">White</button>
+        <button type="button" class="seg-button cg-color" data-color="b" aria-pressed="false">Black</button>
+      </div>
+      <p id="cg-error" class="message error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button" data-close-dialog="create-game-dialog">Cancel</button>
+        <button type="submit" id="cg-submit-btn" class="button primary">Post to lobby</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="invite-dialog" aria-labelledby="invite-dialog-title">
+    <div class="modal-head">
+      <h2 id="invite-dialog-title">Play with a friend</h2>
+      <button type="button" class="icon-button" id="invite-close-btn" aria-label="Close"><svg class="icon"><use href="#icon-close"/></svg></button>
+    </div>
+    <p class="muted-note">Share this invite link with your friend. The game starts as soon as they open it.</p>
+    <div class="invite-link-row">
+      <input id="invite-url-input" class="text-input" type="text" readonly>
+      <button type="button" id="invite-copy-btn" class="button primary small"><svg class="icon"><use href="#icon-copy"/></svg>Copy</button>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="invite-cancel-btn" class="button">Cancel invite</button>
+    </div>
+  </dialog>
+
+  <dialog id="new-game-dialog" aria-labelledby="new-game-title">
+    <form method="dialog">
+      <h2 id="new-game-title">Start a new game?</h2>
+      <p>Reset the board to the starting position.</p>
+      <div class="dialog-actions"><button value="cancel" class="button">Cancel</button><button value="start" class="button primary">Start game</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="promotion-dialog" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">Choose promotion</h2>
+    <div id="promotion-options" class="promotion-options"></div>
+    <form method="dialog" class="dialog-actions"><button class="button">Cancel</button></form>
+  </dialog>
+
+  <dialog id="draw-dialog" aria-labelledby="draw-title">
+    <form method="dialog">
+      <h2 id="draw-title">Draw</h2>
+      <p id="draw-dialog-copy">Agree to a draw?</p>
+      <div class="dialog-actions"><button value="cancel" class="button">Cancel</button><button value="draw" class="button primary">Confirm</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="resign-dialog" aria-labelledby="resign-title">
+    <form method="dialog">
+      <h2 id="resign-title">Resign game?</h2>
+      <p id="resign-copy">This resigns the current game.</p>
+      <div class="dialog-actions"><button value="cancel" class="button">Cancel</button><button value="resign" class="button danger">Resign</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

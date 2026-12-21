@@ -402,3 +402,28 @@ test("15. Resign ends game for player at turn and round-trips through PGN", () =
   assert.equal(parsed.at(-1).status.result, "1-0");
   assert.equal(parsed.at(-1).status.reason, "Black resigned");
 });
+
+test("16. Insufficient material draw (two bare royals only; K+Q vs k continues)", () => {
+  for (const fen of [
+    "4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1",
+    "4q4/9/9/9/9/9/9/9/9/4K4 w - - 0 1",
+    "4k4/9/9/9/9/9/9/9/9/4Q4 w - - 0 1",
+    "4q4/9/9/9/9/9/9/9/9/4Q4 w - - 0 1",
+  ]) {
+    const g = MMChess4.startGame(MMChess4.parseFEN(fen));
+    assert.equal(g.at(-1).status.result, "1/2-1/2");
+    assert.equal(g.at(-1).status.reason, "Insufficient material");
+  }
+
+  // Capturing the last non-royal piece into K vs k draws immediately
+  let gCap = MMChess4.startGame(MMChess4.parseFEN("4k4/9/9/9/4p4/4K4/9/9/9/9 w - - 0 1"));
+  const kxp = [...MMChess4.legalActions(gCap.at(-1).position)].find(a => a.capture !== null);
+  gCap = MMChess4.play(gCap, kxp);
+  assert.equal(gCap.at(-1).status.result, "1/2-1/2");
+  assert.equal(gCap.at(-1).status.reason, "Insufficient material");
+
+  // 2 royals vs 1 royal (K+Q vs k) must continue
+  const gKQ = MMChess4.startGame(MMChess4.parseFEN("4k4/9/9/9/9/9/9/9/4Q4/4K4 w - - 0 1"));
+  assert.equal(gKQ.at(-1).status.result, "*");
+  assert.equal(gKQ.at(-1).status.reason, "");
+});

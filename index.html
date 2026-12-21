@@ -10,6 +10,7 @@
   <script defer src="rules.js"></script>
   <script defer src="vendor/fzstd.js"></script>
   <script defer src="tablebase.js"></script>
+  <script defer src="analysis.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -35,6 +36,8 @@
     <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="icon-flag" viewBox="0 0 24 24"><path d="M5 4v17M5 5h11l-2 4.5 2 4.5H5"/></symbol>
+    <symbol id="icon-analyze" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></symbol>
+    <symbol id="icon-promote" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
   </svg>
 
   <header class="topbar">
@@ -43,6 +46,7 @@
       <nav aria-label="Mode">
         <button id="nav-play" class="nav-button active" aria-pressed="true">Play</button>
         <button id="nav-editor" class="nav-button" aria-pressed="false">Board Editor</button>
+        <button id="nav-analysis" class="nav-button" aria-pressed="false">Analysis</button>
         <a id="training-dashboard" class="nav-button" href="/" hidden>Training</a>
       </nav>
     </div>
@@ -52,8 +56,15 @@
     <section class="table" aria-label="Chessboard and players">
       <div id="top-player" class="player"></div>
       <div id="top-tray" class="editor-tray" aria-label="Top piece tray" hidden></div>
-      <div id="board" class="board" role="group" aria-label="Nine by ten chessboard">
-        <svg id="board-marks" class="board-marks" viewBox="0 0 9 10" aria-hidden="true"></svg>
+      <div class="board-stage">
+        <div id="eval-bar" class="eval-bar" aria-label="Engine evaluation bar" hidden>
+          <div id="eval-bar-fill" class="eval-bar-fill"></div>
+          <span id="eval-score-top" class="eval-bar-score top"></span>
+          <span id="eval-score-bottom" class="eval-bar-score bottom">0.00</span>
+        </div>
+        <div id="board" class="board" role="group" aria-label="Nine by ten chessboard">
+          <svg id="board-marks" class="board-marks" viewBox="0 0 9 10" aria-hidden="true"></svg>
+        </div>
       </div>
       <div id="bottom-player" class="player"></div>
       <div id="bottom-tray" class="editor-tray" aria-label="Bottom piece tray" hidden></div>
@@ -62,8 +73,11 @@
     <aside class="sidebar" aria-label="Board controls">
       <section id="play-panel">
         <div class="section-title">
-          <div><h1 id="play-title">Local play</h1><p id="play-description">Right-click to circle. Right-drag to draw an arrow.</p></div>
-          <button id="new-game" class="button"><svg class="icon"><use href="#icon-plus"/></svg>New game</button>
+          <div><h1 id="play-title">Local play</h1><p id="play-description"></p></div>
+          <div class="title-actions">
+            <button id="analyze-game" class="button" title="Explore this game in the Analysis board"><svg class="icon" aria-hidden="true"><use href="#icon-analyze"/></svg>Analyze</button>
+            <button id="new-game" class="button"><svg class="icon"><use href="#icon-plus"/></svg>New game</button>
+          </div>
         </div>
 
         <div class="card game-card">
@@ -110,7 +124,7 @@
 
       <section id="editor-panel" hidden>
         <div class="section-title">
-          <div><h1>Board editor</h1><p>Drag to move or place. Right-click to erase.</p></div>
+          <div><h1>Board editor</h1></div>
           <button class="button flip" aria-label="Flip board" title="Flip board [F]"><svg class="icon"><use href="#icon-flip"/></svg></button>
         </div>
         <div class="card editor-card">
@@ -135,8 +149,81 @@
             <button type="button" id="editor-redo" class="button" title="Redo [Ctrl+Y]"><svg class="icon"><use href="#icon-redo"/></svg>Redo</button>
           </div>
         </div>
-        <button type="button" id="play-position" class="button primary editor-play">Play position</button>
+        <div class="editor-actions-grid">
+          <button type="button" id="play-position" class="button primary editor-play">Play position</button>
+          <button type="button" id="analyze-position" class="button editor-analyze"><svg class="icon" aria-hidden="true"><use href="#icon-analyze"/></svg>Analyze</button>
+        </div>
         <p id="editor-message" class="message" aria-live="polite" hidden></p>
+      </section>
+
+      <section id="analysis-panel" hidden>
+        <div class="section-title">
+          <div><h1>Analysis board</h1><p id="analysis-description"></p></div>
+          <button type="button" id="reset-analysis" class="button"><svg class="icon"><use href="#icon-reset"/></svg>Reset</button>
+        </div>
+
+        <div class="card engine-card">
+          <div class="engine-head">
+            <select id="analysis-engine" aria-label="Analysis engine">
+              <option value="">Off (No engine)</option>
+            </select>
+            <span id="analysis-meta" class="engine-meta">Select an engine</span>
+            <button type="button" id="analysis-deeper" class="button engine-plus" title="Continue deeper evaluation" aria-label="Continue deeper evaluation" aria-pressed="false">+</button>
+          </div>
+          <div id="analysis-toolbar" class="engine-toolbar">
+            <label>Lines <select id="analysis-multipv" aria-label="Number of engine lines">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3" selected>3</option>
+              <option value="5">5</option>
+            </select></label>
+            <label>Time <select id="analysis-speed" aria-label="Analysis time per move">
+              <option value="1000">1s</option>
+              <option value="3000">3s</option>
+              <option value="8000" selected>8s</option>
+              <option value="15000">15s</option>
+            </select></label>
+            <label title="Engine CPU threads">Thr <select id="analysis-threads" aria-label="Engine CPU threads">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="12">12</option>
+              <option value="16">16</option>
+              <option value="24">24</option>
+            </select></label>
+            <button type="button" id="analysis-arrows-toggle" class="button mini-toggle" aria-pressed="true" title="Show engine arrows on board">Arrows</button>
+            <button type="button" id="analysis-rerun" class="button mini-toggle" title="Re-run engine evaluation">Re-eval</button>
+          </div>
+          <div id="analysis-lines" class="pv-lines"></div>
+        </div>
+
+        <div class="card game-card">
+          <div class="game-status">
+            <div id="analysis-status" aria-live="polite"></div>
+            <div id="analysis-counter" class="counter" title="Consecutive plies without a capture or pawn move"></div>
+          </div>
+          <div id="analysis-game-body" class="game-body analysis-game-body">
+            <div id="analysis-move-pane" class="move-pane">
+              <div class="move-header"><span>№</span><span>White</span><span>Black</span></div>
+              <div id="analysis-tree" class="move-list move-tree" aria-label="Analysis move tree"></div>
+            </div>
+          </div>
+          <div class="history-controls" aria-label="Analysis replay controls">
+            <button type="button" class="icon-button" data-astep="first" title="Start of tree [Home]" aria-label="Start of tree"><svg class="icon"><use href="#icon-first"/></svg></button>
+            <button type="button" class="icon-button" data-astep="prev" title="Previous move [Left]" aria-label="Previous move"><svg class="icon"><use href="#icon-prev"/></svg></button>
+            <button type="button" class="icon-button" data-astep="next" title="Next move [Right]" aria-label="Next move"><svg class="icon"><use href="#icon-next"/></svg></button>
+            <button type="button" class="icon-button" data-astep="last" title="End of branch [End]" aria-label="End of branch"><svg class="icon"><use href="#icon-last"/></svg></button>
+          </div>
+        </div>
+
+        <div class="action-row analysis-actions">
+          <button type="button" id="analysis-promote" class="button" title="Promote current variation to main line"><svg class="icon" aria-hidden="true"><use href="#icon-promote"/></svg>Promote</button>
+          <button type="button" id="analysis-delete" class="button" title="Delete from current move"><svg class="icon" aria-hidden="true"><use href="#icon-trash"/></svg>Delete</button>
+          <button type="button" id="analysis-book-toggle" class="button" aria-pressed="false" title="Endgame tablebase book [B]"><svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>Book</button>
+          <button type="button" id="analysis-sound-toggle" class="button" aria-label="Sound effects" aria-pressed="true" title="Mute sound effects"><svg class="icon" aria-hidden="true"><use href="#icon-sound"/></svg></button>
+          <button type="button" class="button flip" aria-label="Flip board [F]" title="Flip board [F]"><svg class="icon"><use href="#icon-flip"/></svg></button>
+        </div>
       </section>
 
       <section class="card notation" aria-label="Position and game notation">
@@ -161,6 +248,13 @@
       </section>
     </aside>
   </main>
+
+  <div id="tree-menu" class="tree-menu" role="menu" hidden>
+    <button type="button" role="menuitem" data-tree-cmd="promote-main">Promote to main line</button>
+    <button type="button" role="menuitem" data-tree-cmd="promote-one">Promote one level</button>
+    <button type="button" role="menuitem" data-tree-cmd="delete">Delete from here</button>
+    <button type="button" role="menuitem" data-tree-cmd="copy-fen">Copy FEN</button>
+  </div>
 
   <dialog id="new-game-dialog" aria-labelledby="new-game-title">
     <form method="dialog">

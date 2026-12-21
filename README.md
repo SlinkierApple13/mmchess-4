@@ -19,7 +19,7 @@ A **9×10** chess variant featuring **Dual Royals** (King & Queen with royal syn
   - **Marquis (`M`):** 1-step orthogonal (Wazir) or `2×1` Knight leap.
   - **Catapult (`C`):** Slides orthogonally without capturing; captures orthogonally by jumping over **exactly one** screen piece of either color.
   - **Pawn (`P`):** Forward 1–2 squares (double step blocked if intermediate square is in enemy territory or attacked), 1-step diagonal-forward capture. **Optional promotion** upon finishing any move in enemy territory (`B`/`N`/`C` in ranks 7–8 / 1–2; adding `R`/`S`/`M` on final rank 9 / 0).
-- **Victory & Draw:** Both checkmate (`#`) and **stalemate (`=`)** are wins (`1-0` / `0-1`). Draws (`1/2-1/2`) occur on 150 consecutive half-moves without capture/lunge/pawn move, threefold repetition, or mutual agreement.
+- **Victory & Draw:** Both checkmate (`#`) and **stalemate (`=`)** are wins (`1-0` / `0-1`). Draws (`1/2-1/2`) occur on 150 consecutive half-moves without capture/lunge/pawn move, threefold repetition, insufficient material (two bare royals), or mutual agreement.
 
 ---
 
@@ -37,6 +37,21 @@ Features:
 - **Play & Replay:** Legal move validation, promotion picker (`Keep Pawn` supported), sound effects, keyboard replay (`←` `→` `↑` `↓`), right-click circle/arrow annotations, flip board (`F`), PGN & FEN export.
 - **Board Editor:** Drag-and-drop position builder, legal FEN validation, and side-to-move / halfmove controls.
 - **Endgame Tablebase Book (`B`):** Real-time WDL / DTM / DTZ move probing over HTTP byte-Range requests (via `serve_local.py`) or by selecting a local `tablebases/` folder directly in the browser.
+
+---
+
+## Online Platform (`site/`)
+
+The live Lichess-style online platform is hosted at **https://mmchess.mmcr.online** and lives under [`site/`](site/):
+
+- **Frontend (`site/public/`):** Lobby & live matchmaking, clocks (30s first-move abort timer, main clocks starting after both sides move), accounts/profiles/paginated game history, material difference & anti-assistance PvP hiding, Play vs Computer (in-browser WebAssembly SIMD128 engine), Analysis board (Lichess-style `?!`/`?`/`??` annotations, manual overrides, branched PGN export with `{ FEN }` comments, 3–4pc HTTP-Range tablebases), Board Editor, smooth piece animations, and dark/light themes.
+- **Backend (`site/server/`):** Node.js 20 + `ws` + `better-sqlite3` authoritative game server reusing [`site/public/rules.js`](site/public/rules.js). Run locally with:
+  ```bash
+  cd site/server
+  npm install
+  node index.js
+  ```
+  (Note: binary WASM builds, NNUE weights, tablebases, and SQLite databases are gitignored; the engine training loop under `engine/` is not included in this repository.)
 
 ---
 

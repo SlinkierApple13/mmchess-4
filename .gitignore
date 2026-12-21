@@ -2,6 +2,7 @@
 legacy_engine/
 arena/
 exported-games/
+engine/
 
 # Binary archives & compiled executables
 *.zip
@@ -28,3 +29,14 @@ rules/MMChess.pdf
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Online site runtime & binary artifacts (engine training loop in engine/ stays excluded)
+site/server/node_modules/
+site/data/
+*.db
+*.db-wal
+*.db-shm
+site/public/tablebases/
+site/public/wasm/*.wasm
+site/public/wasm/*.bin
+site/public/wasm/mmchess_wasm_*.js

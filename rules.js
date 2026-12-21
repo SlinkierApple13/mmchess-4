@@ -489,6 +489,19 @@ const MMChess4 = (() => {
     }
   }
 
+  function isBareRoyals(board) {
+    let wRoyals = 0;
+    let bRoyals = 0;
+    for (let i = 0; i < board.length; i++) {
+      const piece = board[i];
+      if (!piece) continue;
+      if (piece.type !== "K" && piece.type !== "Q") return false;
+      if (piece.side === "w") wRoyals++;
+      else bRoyals++;
+    }
+    return wRoyals === 1 && bRoyals === 1;
+  }
+
   function status(position, previousEntries, key) {
     const royals = royalsOf(position.board, position.side);
     if (royals.length === 0) {
@@ -508,7 +521,9 @@ const MMChess4 = (() => {
       };
     }
     let reason = "";
-    if (position.halfmove >= 150) {
+    if (isBareRoyals(position.board)) {
+      reason = "Insufficient material";
+    } else if (position.halfmove >= 150) {
       reason = "150 plies without capture or pawn move";
     } else if (previousEntries.filter(entry => entry.key === key).length >= 2) {
       reason = "Threefold repetition";
