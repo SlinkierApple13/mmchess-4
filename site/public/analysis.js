@@ -40,6 +40,7 @@
     const top = node.eval?.lines?.[0];
     if (!top) return null;
     if (top.mate != null) return top.mate > 0 ? 100 : 0;
+    if (top.tb != null && top.cp == null) return top.tb > 0 ? 96 : top.tb < 0 ? 4 : 50;
     if (top.cp != null) {
       const x = Math.max(-2500, Math.min(2500, top.cp));
       return 100 / (1 + Math.exp(-0.00368208 * x));

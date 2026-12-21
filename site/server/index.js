@@ -272,6 +272,27 @@ function buildLobbyState() {
   };
 }
 
+function findActiveGamesForUser(userId) {
+  const active = [];
+  for (const g of liveGames.values()) {
+    if (g.status !== "playing") continue;
+    if (g.whiteUserId !== userId && g.blackUserId !== userId) continue;
+    const side = g.whiteUserId === userId ? "w" : "b";
+    active.push({
+      id: g.id,
+      side,
+      opponent: side === "w" ? g.blackName : g.whiteName,
+      tcBaseMs: g.tcBaseMs,
+      tcIncMs: g.tcIncMs,
+      rated: g.rated,
+      yourTurn: g.entries.at(-1).position.side === side,
+      createdAt: g.createdAt,
+    });
+  }
+  active.sort((a, b) => b.createdAt - a.createdAt);
+  return active.map(({ createdAt, ...rest }) => rest);
+}
+
 function broadcastLobby() {
   const msg = JSON.stringify(buildLobbyState());
   for (const c of clients) {
@@ -1081,7 +1102,12 @@ wss.on("connection", (ws, req) => {
   };
   clients.add(client);
 
-  sendJsonWs(ws, { type: "hello", user: client.user, serverNow: Date.now() });
+  sendJsonWs(ws, {
+    type: "hello",
+    user: client.user,
+    serverNow: Date.now(),
+    activeGames: client.user ? findActiveGamesForUser(client.user.id) : [],
+  });
   broadcastLobby();
 
   ws.on("pong", () => { client.alive = true; });

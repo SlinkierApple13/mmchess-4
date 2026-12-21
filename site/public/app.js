@@ -23,6 +23,7 @@ const STORE = {
   guest: "mmchess-guest-name",
   threads: "mmchess-wasm-threads",
   seatPrefix: "mmchess-seat-",
+  activeGame: "mmchess-active-game",
 };
 
 // Global state
@@ -72,6 +73,73 @@ let notationFormat = "fen";
 let onlineGame = null;      // snapshot from server
 let onlineLocalSide = null; // 'w' | 'b' | null
 let clockSyncBase = 0;      // performance.now() when snapshot received
+let resumeGameInfo = null;
+let pendingJoinGameId = null;
+
+function setStoredActiveGame(gameId) {
+  try {
+    if (gameId) localStorage.setItem(STORE.activeGame, gameId);
+    else localStorage.removeItem(STORE.activeGame);
+  } catch {}
+}
+
+function syncActiveGameTracking(snap, side) {
+  if (!snap) return;
+  if (snap.status === "playing" && side) {
+    setStoredActiveGame(snap.id);
+    resumeGameInfo = {
+      id: snap.id,
+      side,
+      opponent: side === "w" ? snap.black.name : snap.white.name,
+      tcBaseMs: snap.tcBaseMs,
+      tcIncMs: snap.tcIncMs,
+      rated: snap.rated,
+      yourTurn: snap.turn === side,
+    };
+  } else if (snap.status !== "playing") {
+    if (resumeGameInfo?.id === snap.id) resumeGameInfo = null;
+    try {
+      if (localStorage.getItem(STORE.activeGame) === snap.id) setStoredActiveGame(null);
+    } catch {}
+  }
+}
+
+function renderResumeGameBar() {
+  const bar = $("resume-game-bar");
+  if (!bar) return;
+  const active = (onlineGame && onlineGame.status === "playing" && onlineLocalSide)
+    ? {
+        id: onlineGame.id,
+        opponent: onlineLocalSide === "w" ? onlineGame.black.name : onlineGame.white.name,
+        tcBaseMs: onlineGame.tcBaseMs,
+        tcIncMs: onlineGame.tcIncMs,
+        yourTurn: onlineGame.turn === onlineLocalSide,
+      }
+    : resumeGameInfo;
+  const viewingIt = Boolean(active && view === "workspace" && mode === "online" && onlineGame?.id === active.id);
+  bar.hidden = !active || viewingIt;
+  if (!bar.hidden) {
+    const tcPart = active.tcBaseMs != null ? ` (${fmtTC(active.tcBaseMs, active.tcIncMs)})` : "";
+    const text = active.label
+      ? active.label
+      : `Live game vs ${active.opponent || "opponent"}${tcPart}${active.yourTurn ? " · Your turn" : ""}`;
+    $("resume-game-text").textContent = text;
+  }
+}
+
+function resumeActiveOnlineGame() {
+  const activeId = (onlineGame?.status === "playing" && onlineLocalSide) ? onlineGame.id : resumeGameInfo?.id;
+  if (!activeId) return;
+  if (onlineGame?.id === activeId && onlineGame.status === "playing" && onlineLocalSide) {
+    switchPanel("online");
+    history.replaceState(null, "", `/?game=${encodeURIComponent(activeId)}`);
+    showView("workspace");
+    renderWorkspace();
+    renderResumeGameBar();
+  } else {
+    joinGameById(activeId);
+  }
+}
 
 // AI game state
 let aiSide = "b";           // side controlled by WASM
@@ -126,6 +194,68 @@ let bookHoverMark = null;
 let tbReader = null;
 let tbInitPromise = null;
 let tbStatusMsg = "";
+
+// Per-panel isolated state (prevents cross-panel interference)
+const panelStore = {
+  local: { game: chess.startGame(), cursor: 0, flipped: false, bookOpen: false, notationFormat: "fen", marks: new Map() },
+  ai: { initialized: false, game: chess.startGame(), cursor: 0, flipped: false, bookOpen: false, notationFormat: "fen", marks: new Map(), aiSide: "b", aiLevel: 3 },
+  online: { game: chess.startGame(), cursor: 0, flipped: false, bookOpen: false, notationFormat: "fen", marks: new Map() },
+  analysis: { flipped: false, bookOpen: false, notationFormat: "fen", marks: new Map() },
+  editor: { flipped: false, notationFormat: "fen", marks: new Map() },
+};
+
+function panelKey(m = mode) {
+  return m === "spectate" ? "online" : m;
+}
+
+function saveCurrentPanel() {
+  const key = panelKey(mode);
+  const slot = panelStore[key];
+  if (!slot) return;
+  slot.flipped = flipped;
+  slot.notationFormat = notationFormat;
+  slot.marks = new Map(marks);
+  if (key !== "editor") slot.bookOpen = bookOpen;
+  if (key === "local" || key === "ai" || key === "online") {
+    slot.game = game;
+    slot.cursor = cursor;
+  }
+  if (key === "ai") {
+    slot.aiSide = aiSide;
+    slot.aiLevel = aiLevel;
+  }
+}
+
+function loadPanelState(key) {
+  const slot = panelStore[key];
+  if (!slot) return;
+  flipped = Boolean(slot.flipped);
+  notationFormat = slot.notationFormat || "fen";
+  marks.clear();
+  if (slot.marks) {
+    for (const [k, v] of slot.marks.entries()) marks.set(k, v);
+  }
+  if (key !== "editor") bookOpen = Boolean(slot.bookOpen);
+  if (key === "local" || key === "ai" || key === "online") {
+    game = slot.game;
+    cursor = slot.cursor;
+  }
+  if (key === "ai") {
+    aiSide = slot.aiSide || "b";
+    aiLevel = slot.aiLevel || 3;
+    if ($("ai-level")) $("ai-level").value = String(aiLevel);
+  }
+}
+
+function switchPanel(nextMode) {
+  cancelAllInteractions();
+  stopBulkAnnotate();
+  stopEngineSearch();
+  saveCurrentPanel();
+  mode = nextMode;
+  loadPanelState(panelKey(nextMode));
+  selection = null;
+}
 
 // WASM Engine worker state
 let engineWorker = null;
@@ -428,6 +558,8 @@ function ensureEngineWorker() {
 function stopEngineSearch() {
   clearTimeout(analysisDebounce);
   analysisDebounce = null;
+  aiSearchId++;
+  analysisSearchId++;
   if (engineWorker) engineWorker.postMessage({ type: "stop" });
   if (activeWorkerReq?.kind === "analysis" || activeWorkerReq?.kind === "ai") {
     activeWorkerReq = null;
@@ -442,6 +574,10 @@ function updateEngineMeta() {
   if (!meta) return;
   if (!analysisEnabled) {
     meta.textContent = "Engine paused";
+    return;
+  }
+  if (!analysisRunning && analysisNode?.eval?.source === "tb") {
+    meta.textContent = "TB · 3–4pc exact";
     return;
   }
   if (!engineReady) {
@@ -539,7 +675,11 @@ function connectWS() {
     if (inv) {
       wsSend({ type: "invite_join", code: inv, guestName });
       history.replaceState(null, "", "/");
-    } else if ((mode === "online" || mode === "spectate") && onlineGame?.id) {
+    } else if (pendingJoinGameId) {
+      let tok = null;
+      try { tok = localStorage.getItem(STORE.seatPrefix + pendingJoinGameId); } catch {}
+      wsSend({ type: "game_join", gameId: pendingJoinGameId, seatToken: tok });
+    } else if (onlineGame?.id && (mode === "online" || mode === "spectate" || (onlineGame.status === "playing" && onlineLocalSide))) {
       let tok = null;
       try { tok = localStorage.getItem(STORE.seatPrefix + onlineGame.id); } catch {}
       wsSend({ type: "game_join", gameId: onlineGame.id, seatToken: tok });
@@ -584,6 +724,37 @@ function handleWsMessage(msg) {
     if (msg.user !== undefined) {
       currentUser = msg.user;
       renderAuthUI();
+    }
+    if (Array.isArray(msg.activeGames) && msg.activeGames.length) {
+      resumeGameInfo = msg.activeGames[0];
+      setStoredActiveGame(resumeGameInfo.id);
+      renderResumeGameBar();
+    } else if (!onlineGame && !pendingJoinGameId) {
+      let savedId = null;
+      try { savedId = localStorage.getItem(STORE.activeGame); } catch {}
+      if (savedId) {
+        apiFetch(`/api/games/${encodeURIComponent(savedId)}`).then(({ game: g }) => {
+          if (g && g.status === "playing") {
+            let hasSeat = false;
+            try { hasSeat = Boolean(localStorage.getItem(STORE.seatPrefix + savedId)); } catch {}
+            if (hasSeat) {
+              resumeGameInfo = {
+                id: g.id,
+                opponent: `${g.white.name} vs ${g.black.name}`,
+                label: `Live game (${g.white.name} vs ${g.black.name} · ${fmtTC(g.tcBaseMs, g.tcIncMs)})`,
+                tcBaseMs: g.tcBaseMs,
+                tcIncMs: g.tcIncMs,
+                yourTurn: false,
+              };
+              renderResumeGameBar();
+            } else {
+              setStoredActiveGame(null);
+            }
+          } else {
+            setStoredActiveGame(null);
+          }
+        }).catch(() => setStoredActiveGame(null));
+      }
     }
   } else if (msg.type === "auth_update") {
     currentUser = msg.user;
@@ -901,6 +1072,7 @@ function showView(next) {
     else if (mode === "editor") setNavActive("nav-editor");
     else setNavActive("nav-lobby");
   }
+  renderResumeGameBar();
 }
 
 function onlinePlaying() {
@@ -931,6 +1103,7 @@ function currentPosition() {
 }
 
 function joinGameById(gameId) {
+  pendingJoinGameId = gameId;
   let tok = null;
   try { tok = localStorage.getItem(STORE.seatPrefix + gameId); } catch {}
   if (!wsConnected) {
@@ -943,12 +1116,17 @@ function joinGameById(gameId) {
 }
 
 function openOnlineGame(snap, forcedSide = null) {
+  const targetMode = (forcedSide != null ? forcedSide : snap.yourSide) ? "online" : "spectate";
+  switchPanel(targetMode);
   onlineGame = snap;
   onlineLocalSide = forcedSide != null ? forcedSide : snap.yourSide;
+  if (pendingJoinGameId === snap.id && (wsConnected || forcedSide != null)) {
+    pendingJoinGameId = null;
+  }
   clockSyncBase = performance.now();
-  mode = onlineLocalSide ? "online" : "spectate";
   flipped = onlineLocalSide === "b";
   bookOpen = false;
+  syncActiveGameTracking(snap, onlineLocalSide);
   const pos = snap.initialFen ? chess.parseFEN(snap.initialFen) : chess.startPosition();
   let entries = chess.startGame(pos);
   for (const mv of snap.moves || []) {
@@ -969,23 +1147,38 @@ function openOnlineGame(snap, forcedSide = null) {
   }
   game = entries;
   cursor = game.length - 1;
+  panelStore.online.game = game;
+  panelStore.online.cursor = cursor;
+  panelStore.online.flipped = flipped;
+  panelStore.online.bookOpen = false;
   selection = null;
   marks.clear();
   showView("workspace");
   renderWorkspace();
+  renderResumeGameBar();
 }
 
 function applyOnlineGameSnapshot(snap, prevPly, prevStatus) {
+  const inOnlinePanel = view === "workspace" && (mode === "online" || mode === "spectate");
   const wasSame = onlineGame && onlineGame.id === snap.id;
-  const atLatest = !wasSame || cursor === game.length - 1;
+  const prevCursor = inOnlinePanel ? cursor : panelStore.online.cursor;
+  const prevLen = inOnlinePanel ? game.length : panelStore.online.game.length;
+  const atLatest = !wasSame || prevCursor === prevLen - 1;
   const advanced = wasSame && snap.ply > prevPly;
   const statusEnded = wasSame && prevStatus === "playing" && snap.status !== "playing";
-  if (advanced || statusEnded) cancelPieceDrag();
+  if (inOnlinePanel && (advanced || statusEnded)) cancelPieceDrag();
 
+  const prevLocalSide = onlineLocalSide;
   onlineGame = snap;
   if (snap.yourSide != null) onlineLocalSide = snap.yourSide;
   clockSyncBase = performance.now();
-  mode = onlineLocalSide ? "online" : "spectate";
+  syncActiveGameTracking(snap, onlineLocalSide);
+
+  if (pendingJoinGameId === snap.id) {
+    pendingJoinGameId = null;
+    openOnlineGame(snap, onlineLocalSide);
+    return;
+  }
 
   const pos = snap.initialFen ? chess.parseFEN(snap.initialFen) : chess.startPosition();
   let entries = chess.startGame(pos);
@@ -1005,9 +1198,25 @@ function applyOnlineGameSnapshot(snap, prevPly, prevStatus) {
       { ...last, status: { ...last.status, result: snap.result, reason: snap.reason || last.status.reason } },
     ];
   }
+  const nextCursor = atLatest ? entries.length - 1 : Math.min(prevCursor, entries.length - 1);
+  panelStore.online.game = entries;
+  panelStore.online.cursor = nextCursor;
+
+  if (!inOnlinePanel) {
+    if (advanced && onlineLocalSide && snap.status === "playing" && snap.turn === onlineLocalSide) {
+      playSound("move");
+    }
+    renderResumeGameBar();
+    return;
+  }
+
+  if (prevLocalSide == null && onlineLocalSide != null) {
+    flipped = onlineLocalSide === "b";
+    panelStore.online.flipped = flipped;
+  }
+  mode = onlineLocalSide ? "online" : "spectate";
   game = entries;
-  if (atLatest) cursor = game.length - 1;
-  else cursor = Math.min(cursor, game.length - 1);
+  cursor = nextCursor;
 
   if (advanced) {
     const last = game.at(-1);
@@ -1035,21 +1244,12 @@ function applyOnlineGameSnapshot(snap, prevPly, prevStatus) {
     lastDraggedOnlineMove = null;
   }
 
-  if (view !== "workspace") {
-    flipped = onlineLocalSide === "b";
-    showView("workspace");
-    renderWorkspace(null);
-  } else {
-    renderWorkspace(transition);
-  }
+  renderWorkspace(transition);
+  renderResumeGameBar();
 }
 
-function openAiMode(startFen = null) {
-  stopBulkAnnotate();
-  stopEngineSearch();
-  mode = "ai";
-  onlineGame = null;
-  onlineLocalSide = null;
+function startNewAiGame(startFen = null) {
+  switchPanel("ai");
   const sideSel = $("ai-side").value;
   const userSide = sideSel === "random" ? (Math.random() < 0.5 ? "w" : "b") : sideSel;
   aiSide = chess.opposite(userSide);
@@ -1061,54 +1261,211 @@ function openAiMode(startFen = null) {
   selection = null;
   aiThinking = false;
   marks.clear();
+  panelStore.ai.initialized = true;
+  saveCurrentPanel();
   showView("workspace");
   ensureEngineWorker();
   renderWorkspace();
   maybeTriggerAiMove();
 }
 
+function resumeAiPanel() {
+  if (!panelStore.ai.initialized) {
+    startNewAiGame();
+    return;
+  }
+  switchPanel("ai");
+  showView("workspace");
+  ensureEngineWorker();
+  renderWorkspace();
+  maybeTriggerAiMove();
+}
+
+function pieceCountOf(pos) {
+  let n = 0;
+  for (const p of pos.board) if (p) n++;
+  return n;
+}
+
+async function probeEngineTablebase(pos) {
+  if (!tb) return null;
+  const pc = pieceCountOf(pos);
+  if (pc < 2 || pc > 4) return null;
+  try {
+    await initTablebaseSource();
+    if (!tbReader) return null;
+    const res = await tbReader.analyzePosition(pos, chess);
+    return res?.supported && !res.partial ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+async function buildTbPv(pos, firstAction, maxPlies = 6) {
+  const pv = [coordAction(firstAction)];
+  if (!tbReader) return pv;
+  let entries;
+  try {
+    entries = chess.play(chess.startGame(pos), firstAction);
+  } catch {
+    return pv;
+  }
+  for (let i = 1; i < maxPlies; i++) {
+    const cur = entries.at(-1);
+    if (cur.status.result !== "*") break;
+    if (pieceCountOf(cur.position) > 4) break;
+    try {
+      const nextTb = await tbReader.analyzePosition(cur.position, chess);
+      if (!nextTb?.supported || nextTb.partial) break;
+      const best = nextTb.winning?.[0] || nextTb.drawn?.[0] || nextTb.losing?.[0];
+      if (!best?.action) break;
+      pv.push(coordAction(best.action));
+      entries = chess.play(entries, best.action);
+    } catch {
+      break;
+    }
+  }
+  return pv;
+}
+
+async function tbAnalysisToLines(tbRes, pos, maxLines = 3) {
+  const stmSign = pos.side === "w" ? 1 : -1;
+  const ranked = [
+    ...(tbRes.winning || []).map(m => ({ ...m, _grp: "win" })),
+    ...(tbRes.drawn || []).map(m => ({ ...m, _grp: "draw" })),
+    ...(tbRes.losing || []).map(m => ({ ...m, _grp: "loss" })),
+  ];
+  const limit = Math.max(1, Math.min(maxLines, ranked.length));
+  const lines = [];
+  for (let i = 0; i < limit; i++) {
+    const m = ranked[i];
+    const pv = i === 0 ? await buildTbPv(pos, m.action, 6) : [coordAction(m.action)];
+    let cp = null;
+    let rawCp = null;
+    let mate = null;
+    let tbVal = 0;
+    let display = "0.00";
+    let whitePct = 50;
+    if (m._grp === "draw" || m.over150) {
+      cp = 0;
+      rawCp = 0;
+      tbVal = 0;
+      display = "0.00";
+      whitePct = 50;
+    } else if (m._grp === "win") {
+      if (m.dtm != null) {
+        mate = stmSign * Math.max(1, Math.ceil(m.dtm / 2));
+        display = mate > 0 ? `M${mate}` : `-M${Math.abs(mate)}`;
+        whitePct = mate > 0 ? 100 : 0;
+        tbVal = stmSign;
+      } else {
+        tbVal = stmSign;
+        display = stmSign > 0 ? "TB+" : "TB-";
+        whitePct = stmSign > 0 ? 96 : 4;
+      }
+    } else {
+      if (m.dtm != null) {
+        mate = -stmSign * Math.max(1, Math.ceil(m.dtm / 2));
+        display = mate > 0 ? `M${mate}` : `-M${Math.abs(mate)}`;
+        whitePct = mate > 0 ? 100 : 0;
+        tbVal = -stmSign;
+      } else {
+        tbVal = -stmSign;
+        display = -stmSign > 0 ? "TB+" : "TB-";
+        whitePct = -stmSign > 0 ? 96 : 4;
+      }
+    }
+    lines.push({
+      depth: 0,
+      multipv: i + 1,
+      nodes: 0,
+      timeMs: 0,
+      cp,
+      rawCp,
+      mate,
+      tb: tbVal,
+      display,
+      whitePct,
+      pv,
+      source: "tb",
+    });
+  }
+  return lines;
+}
+
 function maybeTriggerAiMove() {
   if (!isAiTurn() || aiThinking) return;
+  const lv = AI_LEVELS[aiLevel] || AI_LEVELS[3];
+  const reqId = ++engineReqCounter;
+  aiSearchId = reqId;
+  const gameRef = game;
+  const ply = game.length - 1;
+  const pos = currentPosition();
+  const pieceCount = pieceCountOf(pos);
+
+  const launchWasmSearch = () => {
+    if (aiSearchId !== reqId || mode !== "ai" || game !== gameRef || game.length - 1 !== ply || !isAiTurn()) return;
+    if (!engineReady) {
+      aiThinking = false;
+      ensureEngineWorker();
+      renderPlayers();
+      return;
+    }
+    aiThinking = true;
+    activeWorkerReq = { id: reqId, kind: "ai", gameRef, ply };
+    const fen = chess.fen(gameRef[0].position);
+    const moves = gameRef.slice(1).map(e => coordAction(e.action));
+    engineWorker.postMessage({
+      type: "search",
+      id: reqId,
+      fen,
+      moves,
+      multipv: 1,
+      movetime: lv.movetime,
+      maxDepth: lv.maxDepth,
+      maxNodes: 0,
+      pieceCount,
+      stmSign: pos.side === "w" ? 1 : -1,
+      threads: Math.min(2, analysisThreads),
+      hashMb: 32,
+    });
+    renderPlayers();
+  };
+
+  if (pieceCount >= 2 && pieceCount <= 4 && tb) {
+    aiThinking = true;
+    renderPlayers();
+    probeEngineTablebase(pos).then(tbRes => {
+      if (aiSearchId !== reqId || mode !== "ai" || game !== gameRef || game.length - 1 !== ply || !isAiTurn()) return;
+      const best = tbRes ? (tbRes.winning?.[0] || tbRes.drawn?.[0] || tbRes.losing?.[0]) : null;
+      if (best?.action) {
+        setTimeout(() => {
+          if (aiSearchId !== reqId || mode !== "ai" || game !== gameRef || game.length - 1 !== ply || !isAiTurn()) return;
+          aiThinking = false;
+          makeAction(best.action, { fromAi: true, animate: true });
+        }, 200);
+        return;
+      }
+      launchWasmSearch();
+    });
+    return;
+  }
+
   if (!engineReady) {
     ensureEngineWorker();
     return;
   }
-  const lv = AI_LEVELS[aiLevel] || AI_LEVELS[3];
-  const reqId = ++engineReqCounter;
-  aiSearchId = reqId;
-  aiThinking = true;
-  activeWorkerReq = { id: reqId, kind: "ai", gameRef: game, ply: game.length - 1 };
-  const fen = chess.fen(game[0].position);
-  const moves = game.slice(1).map(e => coordAction(e.action));
-  const pieceCount = currentPosition().board.reduce((n, p) => n + (p ? 1 : 0), 0);
-  engineWorker.postMessage({
-    type: "search",
-    id: reqId,
-    fen,
-    moves,
-    multipv: 1,
-    movetime: lv.movetime,
-    maxDepth: lv.maxDepth,
-    maxNodes: 0,
-    pieceCount,
-    stmSign: currentPosition().side === "w" ? 1 : -1,
-    threads: Math.min(2, analysisThreads),
-    hashMb: 32,
-  });
-  renderPlayers();
+  launchWasmSearch();
 }
 
 function openLocalMode(startFen = null) {
-  stopBulkAnnotate();
-  stopEngineSearch();
-  mode = "local";
-  onlineGame = null;
-  onlineLocalSide = null;
+  switchPanel("local");
   flipped = false;
   game = chess.startGame(startFen ? chess.parseFEN(startFen) : chess.startPosition());
   cursor = 0;
   selection = null;
   marks.clear();
+  saveCurrentPanel();
   showView("workspace");
   renderWorkspace();
 }
@@ -1141,28 +1498,26 @@ function currentPgnHeaders() {
 }
 
 function openAnalysisFromCurrent(customPos = null, opts = {}) {
-  stopBulkAnnotate();
-  stopEngineSearch();
+  const srcGame = game;
+  const srcCursor = cursor;
+  const srcHeaders = customPos ? {} : (mode !== "analysis" ? currentPgnHeaders() : analysisHeaders);
+  switchPanel("analysis");
   if (opts.resetFlip) flipped = false;
-  if (customPos) {
-    analysisHeaders = {};
-  } else if (mode !== "analysis") {
-    analysisHeaders = currentPgnHeaders();
-  }
+  else if (opts.keepFlip != null) flipped = Boolean(opts.keepFlip);
+  analysisHeaders = srcHeaders;
   if (analysisLib) {
     if (customPos) {
       analysisRoot = analysisLib.createTree(customPos, chess);
       analysisNode = analysisRoot;
-    } else if (game.length > 1) {
-      const built = analysisLib.treeFromEntries(game, chess);
+    } else if (srcGame.length > 1) {
+      const built = analysisLib.treeFromEntries(srcGame, chess);
       analysisRoot = built.root;
-      analysisNode = built.nodes[Math.min(cursor, built.nodes.length - 1)] || built.root;
+      analysisNode = built.nodes[Math.min(srcCursor, built.nodes.length - 1)] || built.root;
     } else {
-      analysisRoot = analysisLib.createTree(game[0].position, chess);
+      analysisRoot = analysisLib.createTree(srcGame[0].position, chess);
       analysisNode = analysisRoot;
     }
   }
-  mode = "analysis";
   analysisLines = [];
   analysisLinesNode = null;
   analysisHoverArrow = null;
@@ -1172,6 +1527,7 @@ function openAnalysisFromCurrent(customPos = null, opts = {}) {
   analysisNodes = 0;
   selection = null;
   marks.clear();
+  saveCurrentPanel();
   showView("workspace");
   ensureEngineWorker();
   renderWorkspace();
@@ -1179,16 +1535,23 @@ function openAnalysisFromCurrent(customPos = null, opts = {}) {
 }
 
 function openEditorMode(seedPos = null) {
-  stopBulkAnnotate();
-  stopEngineSearch();
-  editor = structuredClone(seedPos || currentPosition());
-  editorSource = null;
-  editorTool = { kind: "move" };
-  editorHistory = [chess.fen(editor)];
-  editorHistoryIndex = 0;
-  mode = "editor";
+  switchPanel("editor");
+  if (seedPos) {
+    editor = structuredClone(seedPos);
+    editorSource = null;
+    editorTool = { kind: "move" };
+    editorHistory = [chess.fen(editor)];
+    editorHistoryIndex = 0;
+  } else if (!editorHistory.length) {
+    editor = chess.startPosition();
+    editorSource = null;
+    editorTool = { kind: "move" };
+    editorHistory = [chess.fen(editor)];
+    editorHistoryIndex = 0;
+  }
   selection = null;
   marks.clear();
+  saveCurrentPanel();
   showView("workspace");
   renderWorkspace();
 }
@@ -1798,6 +2161,7 @@ function renderWorkspace(transition = null) {
   renderNotation();
   renderSoundToggles();
   animateMovement(movement);
+  saveCurrentPanel();
 }
 
 const MATERIAL_VALUES = { P: 1, C: 3, N: 3, B: 4, M: 4, R: 5, S: 6 };
@@ -2174,8 +2538,6 @@ function triggerAnalysis(force = false, opts = {}) {
   stopEngineSearch();
   if (mode !== "analysis" || view !== "workspace" || !analysisLib) return;
   if (!analysisEnabled) { syncAnalysisViewFromNode(); renderEnginePanel(); renderMarks(); return; }
-  ensureEngineWorker();
-  if (!engineReady) { syncAnalysisViewFromNode(); renderEnginePanel(); return; }
 
   const targetNode = analysisNode;
   if (analysisLib.isBoardTerminal(targetNode)) {
@@ -2218,39 +2580,83 @@ function triggerAnalysis(force = false, opts = {}) {
   analysisLinesNode = targetNode;
   analysisRunning = true;
   analysisDeepening = deeper;
+  const reqId = ++engineReqCounter;
+  analysisSearchId = reqId;
   renderEnginePanel();
 
-  analysisDebounce = setTimeout(() => {
-    if (mode !== "analysis" || view !== "workspace" || analysisNode !== targetNode || !analysisEnabled) return;
-    const reqId = ++engineReqCounter;
-    analysisSearchId = reqId;
-    activeWorkerReq = {
-      id: reqId,
-      kind: "analysis",
-      targetNode,
-      multipv: analysisMultiPv,
-      movetime: reqMovetime,
-      preserveExisting,
-      minDepth,
-    };
-    const fen = chess.fen(analysisRoot.position);
-    const actions = analysisLib.pathActions(targetNode);
-    const pieceCount = targetNode.position.board.reduce((n, p) => n + (p ? 1 : 0), 0);
-    engineWorker.postMessage({
-      type: "search",
-      id: reqId,
-      fen,
-      moves: actions,
-      multipv: analysisMultiPv,
-      movetime: reqMovetime,
-      maxDepth: 0,
-      maxNodes: 0,
-      pieceCount,
-      stmSign: targetNode.position.side === "w" ? 1 : -1,
-      threads: analysisThreads,
-      hashMb: 32,
+  const dispatchWasmSearch = () => {
+    if (analysisSearchId !== reqId || mode !== "analysis" || view !== "workspace" || analysisNode !== targetNode || !analysisEnabled) return;
+    ensureEngineWorker();
+    if (!engineReady) {
+      analysisRunning = false;
+      analysisDeepening = false;
+      renderEnginePanel();
+      return;
+    }
+    analysisDebounce = setTimeout(() => {
+      if (analysisSearchId !== reqId || mode !== "analysis" || view !== "workspace" || analysisNode !== targetNode || !analysisEnabled) return;
+      activeWorkerReq = {
+        id: reqId,
+        kind: "analysis",
+        targetNode,
+        multipv: analysisMultiPv,
+        movetime: reqMovetime,
+        preserveExisting,
+        minDepth,
+      };
+      const fen = chess.fen(analysisRoot.position);
+      const actions = analysisLib.pathActions(targetNode);
+      const pieceCount = pieceCountOf(targetNode.position);
+      engineWorker.postMessage({
+        type: "search",
+        id: reqId,
+        fen,
+        moves: actions,
+        multipv: analysisMultiPv,
+        movetime: reqMovetime,
+        maxDepth: 0,
+        maxNodes: 0,
+        pieceCount,
+        stmSign: targetNode.position.side === "w" ? 1 : -1,
+        threads: analysisThreads,
+        hashMb: 32,
+      });
+    }, 60);
+  };
+
+  if (!deeper && pieceCountOf(targetNode.position) >= 2 && pieceCountOf(targetNode.position) <= 4 && tb) {
+    probeEngineTablebase(targetNode.position).then(async (tbRes) => {
+      if (analysisSearchId !== reqId || mode !== "analysis" || view !== "workspace" || analysisNode !== targetNode || !analysisEnabled) return;
+      if (tbRes) {
+        const lines = await tbAnalysisToLines(tbRes, targetNode.position, analysisMultiPv);
+        if (analysisSearchId !== reqId || mode !== "analysis" || view !== "workspace" || analysisNode !== targetNode || !analysisEnabled) return;
+        targetNode.eval = {
+          depth: 0,
+          nodes: 0,
+          timeMs: 0,
+          movetime: Infinity,
+          multipv: analysisMultiPv,
+          lines,
+          complete: true,
+          source: "tb",
+        };
+        analysisLines = lines;
+        analysisLinesNode = targetNode;
+        analysisDepth = 0;
+        analysisNodes = 0;
+        analysisRunning = false;
+        analysisDeepening = false;
+        renderEnginePanel();
+        renderMarks();
+        refreshNodeAnnotations(targetNode);
+        return;
+      }
+      dispatchWasmSearch();
     });
-  }, 60);
+    return;
+  }
+
+  dispatchWasmSearch();
 }
 
 function renderEnginePanel() {
@@ -2398,26 +2804,64 @@ function runNextBulkNode() {
   }
   updateAnnotateButton();
   renderAnalysisSummary();
-  const targetNode = bulkAnnotate.queue[bulkAnnotate.index];
-  const reqId = ++engineReqCounter;
-  activeWorkerReq = { id: reqId, kind: "annotate", targetNode, movetime: bulkAnnotate.movetime };
-  const fen = chess.fen(analysisRoot.position);
-  const actions = analysisLib.pathActions(targetNode);
-  const pieceCount = targetNode.position.board.reduce((n, p) => n + (p ? 1 : 0), 0);
-  engineWorker.postMessage({
-    type: "search",
-    id: reqId,
-    fen,
-    moves: actions,
-    multipv: 1,
-    movetime: bulkAnnotate.movetime,
-    maxDepth: 0,
-    maxNodes: 0,
-    pieceCount,
-    stmSign: targetNode.position.side === "w" ? 1 : -1,
-    threads: analysisThreads,
-    hashMb: 32,
-  });
+  const runRef = bulkAnnotate;
+  const targetNode = runRef.queue[runRef.index];
+  const pieceCount = pieceCountOf(targetNode.position);
+
+  const launchWasm = () => {
+    if (bulkAnnotate !== runRef || mode !== "analysis" || view !== "workspace") return;
+    ensureEngineWorker();
+    if (!engineReady) {
+      runRef.waitingReady = true;
+      return;
+    }
+    const reqId = ++engineReqCounter;
+    activeWorkerReq = { id: reqId, kind: "annotate", targetNode, movetime: runRef.movetime };
+    const fen = chess.fen(analysisRoot.position);
+    const actions = analysisLib.pathActions(targetNode);
+    engineWorker.postMessage({
+      type: "search",
+      id: reqId,
+      fen,
+      moves: actions,
+      multipv: 1,
+      movetime: runRef.movetime,
+      maxDepth: 0,
+      maxNodes: 0,
+      pieceCount,
+      stmSign: targetNode.position.side === "w" ? 1 : -1,
+      threads: analysisThreads,
+      hashMb: 32,
+    });
+  };
+
+  if (pieceCount >= 2 && pieceCount <= 4 && tb) {
+    probeEngineTablebase(targetNode.position).then(async (tbRes) => {
+      if (bulkAnnotate !== runRef || mode !== "analysis" || view !== "workspace") return;
+      if (tbRes) {
+        const lines = await tbAnalysisToLines(tbRes, targetNode.position, 1);
+        if (bulkAnnotate !== runRef || mode !== "analysis" || view !== "workspace") return;
+        targetNode.eval = {
+          depth: 0,
+          nodes: 0,
+          timeMs: 0,
+          movetime: Infinity,
+          multipv: 1,
+          lines,
+          complete: true,
+          source: "tb",
+        };
+        refreshNodeAnnotations(targetNode);
+        runRef.index++;
+        runNextBulkNode();
+        return;
+      }
+      launchWasm();
+    });
+    return;
+  }
+
+  launchWasm();
 }
 
 function applyTreeButtonContent(btn, node, isMain) {
@@ -2754,6 +3198,7 @@ function renderNotation() {
   if (editing && notationFormat === "pgn") notationFormat = "fen";
   $("pgn-tab").hidden = editing;
   $("export-states").hidden = editing;
+  $("load-notation").hidden = mode === "online" || mode === "spectate";
   const input = $("notation-input");
   const isFen = notationFormat === "fen";
   $("fen-tab").classList.toggle("active", isFen);
@@ -2779,10 +3224,13 @@ function renderNotation() {
 function bindEvents() {
   $("brand-link").addEventListener("click", (e) => { e.preventDefault(); history.replaceState(null, "", "/"); showView("lobby"); });
   $("nav-lobby").addEventListener("click", () => { history.replaceState(null, "", "/"); showView("lobby"); });
-  $("nav-ai").addEventListener("click", () => openAiMode());
+  $("nav-ai").addEventListener("click", () => resumeAiPanel());
   $("nav-analysis").addEventListener("click", () => {
-    const seed = onlinePlaying() ? chess.startPosition() : (mode === "editor" ? editor : currentPosition());
-    openAnalysisFromCurrent(seed, { resetFlip: mode !== "editor" });
+    switchPanel("analysis");
+    showView("workspace");
+    ensureEngineWorker();
+    renderWorkspace();
+    triggerAnalysis();
   });
   $("nav-editor").addEventListener("click", () => openEditorMode());
   $("nav-players").addEventListener("click", () => { history.replaceState(null, "", "/?mode=players"); showView("players"); });
@@ -2804,7 +3252,11 @@ function bindEvents() {
     reconnectWS();
     toast("Signed out.");
   });
-  $("lobby-open-local").addEventListener("click", () => openLocalMode());
+  $("lobby-open-local").addEventListener("click", () => {
+    switchPanel("local");
+    showView("workspace");
+    renderWorkspace();
+  });
   $("recent-refresh").addEventListener("click", loadRecentGames);
   $("lb-refresh").addEventListener("click", loadLeaderboard);
   $("lobby-see-all-players").addEventListener("click", () => showView("players"));
@@ -2838,9 +3290,15 @@ function bindEvents() {
 
   $("btn-create-game").addEventListener("click", () => openCreateDialog("seek"));
   $("btn-play-friend").addEventListener("click", () => openCreateDialog("invite"));
-  $("btn-play-ai").addEventListener("click", () => openAiMode());
-  $("btn-open-analysis").addEventListener("click", () => openAnalysisFromCurrent(chess.startPosition(), { resetFlip: true }));
-  $("btn-open-editor").addEventListener("click", () => openEditorMode(chess.startPosition()));
+  $("btn-play-ai").addEventListener("click", () => resumeAiPanel());
+  $("btn-open-analysis").addEventListener("click", () => {
+    switchPanel("analysis");
+    showView("workspace");
+    ensureEngineWorker();
+    renderWorkspace();
+    triggerAnalysis();
+  });
+  $("btn-open-editor").addEventListener("click", () => openEditorMode());
 
   // Auth dialog
   $("auth-tab-login").addEventListener("click", () => openAuthDialog("login"));
@@ -2909,11 +3367,11 @@ function bindEvents() {
 
   // Game controls
   $("new-game").addEventListener("click", () => {
-    if (mode === "ai") openAiMode();
+    if (mode === "ai") startNewAiGame();
     else openLocalMode();
   });
-  $("ai-start-btn").addEventListener("click", () => openAiMode());
-  $("analyze-game").addEventListener("click", () => { if (!onlinePlaying()) openAnalysisFromCurrent(); });
+  $("ai-start-btn").addEventListener("click", () => startNewAiGame());
+  $("analyze-game").addEventListener("click", () => { if (!onlinePlaying()) openAnalysisFromCurrent(null, { keepFlip: flipped }); });
   $("abort-btn").addEventListener("click", () => onlineGame && wsSend({ type: "game_abort", gameId: onlineGame.id }));
   $("rematch-btn").addEventListener("click", () => onlineGame && wsSend({ type: "game_rematch", gameId: onlineGame.id }));
   $("draw").addEventListener("click", () => {
@@ -2992,8 +3450,8 @@ function bindEvents() {
   $("editor-undo").addEventListener("click", () => { if (editorHistoryIndex > 0) { editorHistoryIndex--; editor = chess.parseFEN(editorHistory[editorHistoryIndex]); renderBoard(); renderEditorPanel(); renderNotation(); } });
   $("editor-redo").addEventListener("click", () => { if (editorHistoryIndex < editorHistory.length - 1) { editorHistoryIndex++; editor = chess.parseFEN(editorHistory[editorHistoryIndex]); renderBoard(); renderEditorPanel(); renderNotation(); } });
   $("play-position").addEventListener("click", () => { if (validateEditor()) openLocalMode(chess.fen(editor)); });
-  $("play-ai-position").addEventListener("click", () => { if (validateEditor()) openAiMode(chess.fen(editor)); });
-  $("analyze-position").addEventListener("click", () => { if (validateEditor()) openAnalysisFromCurrent(editor); });
+  $("play-ai-position").addEventListener("click", () => { if (validateEditor()) startNewAiGame(chess.fen(editor)); });
+  $("analyze-position").addEventListener("click", () => { if (validateEditor()) openAnalysisFromCurrent(editor, { keepFlip: flipped }); });
 
   // Analysis controls
   $("analysis-annotate").addEventListener("click", startBulkAnnotate);
@@ -3108,21 +3566,73 @@ function bindEvents() {
     const msg = $("notation-message");
     msg.hidden = true;
     try {
+      if (mode === "online" || mode === "spectate") return;
       const raw = $("notation-input").value.trim();
       if (notationFormat === "fen") {
         const pos = chess.parseFEN(raw);
-        if (mode === "editor") { editor = pos; pushEditorSnapshot(); renderBoard(); }
-        else if (mode === "analysis") openAnalysisFromCurrent(pos);
-        else if (mode === "ai") openAiMode(chess.fen(pos));
-        else openLocalMode(chess.fen(pos));
+        if (mode === "editor") {
+          editor = pos;
+          pushEditorSnapshot();
+          renderBoard();
+        } else if (mode === "analysis") {
+          openAnalysisFromCurrent(pos);
+        } else if (mode === "ai") {
+          stopEngineSearch();
+          game = chess.startGame(pos);
+          cursor = 0;
+          selection = null;
+          marks.clear();
+          panelStore.ai.initialized = true;
+          saveCurrentPanel();
+          renderWorkspace();
+          maybeTriggerAiMove();
+        } else {
+          game = chess.startGame(pos);
+          cursor = 0;
+          selection = null;
+          marks.clear();
+          saveCurrentPanel();
+          renderWorkspace();
+        }
       } else {
         const entries = chess.parsePGN(raw);
-        game = entries;
-        cursor = game.length - 1;
-        onlineGame = null;
-        onlineLocalSide = null;
-        analysisHeaders = {};
-        openAnalysisFromCurrent();
+        if (mode === "analysis" && analysisLib) {
+          stopBulkAnnotate();
+          stopEngineSearch();
+          const built = analysisLib.treeFromEntries(entries, chess);
+          analysisRoot = built.root;
+          analysisNode = built.nodes.at(-1) || built.root;
+          analysisHeaders = {};
+          analysisLines = [];
+          analysisLinesNode = null;
+          analysisHoverArrow = null;
+          bookHoverMark = null;
+          treeMenuNode = null;
+          analysisDepth = 0;
+          analysisNodes = 0;
+          selection = null;
+          marks.clear();
+          saveCurrentPanel();
+          renderWorkspace();
+          triggerAnalysis();
+        } else if (mode === "ai") {
+          stopEngineSearch();
+          game = entries;
+          cursor = game.length - 1;
+          selection = null;
+          marks.clear();
+          panelStore.ai.initialized = true;
+          saveCurrentPanel();
+          renderWorkspace();
+          maybeTriggerAiMove();
+        } else {
+          game = entries;
+          cursor = game.length - 1;
+          selection = null;
+          marks.clear();
+          saveCurrentPanel();
+          renderWorkspace();
+        }
       }
     } catch (err) {
       msg.textContent = err.message;
@@ -3178,6 +3688,14 @@ function bindEvents() {
       bookOpen = !bookOpen; renderBook();
     }
   });
+
+  $("resume-game-btn").addEventListener("click", () => resumeActiveOnlineGame());
+  window.addEventListener("beforeunload", (e) => {
+    if (onlineGame?.status === "playing" && onlineLocalSide) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 }
 
 function safeParseFen(raw) {
@@ -3211,7 +3729,7 @@ async function boot() {
   } else if (q.get("mode") === "analysis") {
     openAnalysisFromCurrent(safeParseFen(fenParam));
   } else if (q.get("mode") === "ai") {
-    openAiMode(fenParam ? chess.fen(safeParseFen(fenParam)) : null);
+    startNewAiGame(fenParam ? chess.fen(safeParseFen(fenParam)) : null);
   } else if (q.get("mode") === "editor") {
     openEditorMode(safeParseFen(fenParam));
   } else if (q.get("mode") === "players") {
