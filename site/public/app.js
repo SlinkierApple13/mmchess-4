@@ -194,6 +194,19 @@ let bookHoverMark = null;
 let tbReader = null;
 let tbInitPromise = null;
 let tbStatusMsg = "";
+let tbServerAvailable = null; // null = untested, true = server API ok, false = fallback HTTP range
+let tbLocalOverride = false;
+const tbProbeCache = new Map();
+const tbProbeInFlight = new Map();
+
+function cacheTbResult(key, val) {
+  if (tbProbeCache.has(key)) tbProbeCache.delete(key);
+  else if (tbProbeCache.size >= 512) {
+    const oldest = tbProbeCache.keys().next().value;
+    tbProbeCache.delete(oldest);
+  }
+  tbProbeCache.set(key, val);
+}
 
 // Per-panel isolated state (prevents cross-panel interference)
 const panelStore = {
@@ -534,6 +547,8 @@ function ensureEngineWorker() {
             const act = findCoordAction(currentPosition(), msg.move);
             if (act) makeAction(act, { fromAi: true, animate: true });
             else renderPlayers();
+          } else if (mode === "ai" && view === "workspace") {
+            renderPlayers();
           }
         }
       }
@@ -1087,7 +1102,7 @@ function humanTurn() {
   if (mode === "analysis") return true;
   if (mode === "editor") return false;
   if (mode === "local") return true;
-  if (mode === "ai") return cursor === game.length - 1 && game[cursor].position.side !== aiSide;
+  if (mode === "ai") return game[cursor].status.result === "*" && game[cursor].position.side !== aiSide;
   if (mode === "online") {
     return Boolean(onlineLocalSide) && onlineGame?.status === "playing" &&
       cursor === game.length - 1 && game[cursor].position.side === onlineLocalSide;
@@ -1287,18 +1302,90 @@ function pieceCountOf(pos) {
   return n;
 }
 
-async function probeEngineTablebase(pos) {
+async function probeTablebaseUnified(pos, { pvPlies = 0 } = {}) {
   if (!tb) return null;
   const pc = pieceCountOf(pos);
-  if (pc < 2 || pc > 4) return null;
-  try {
-    await initTablebaseSource();
-    if (!tbReader) return null;
-    const res = await tbReader.analyzePosition(pos, chess);
-    return res?.supported && !res.partial ? res : null;
-  } catch {
-    return null;
+  if (pc < 2 || pc > 6) return null;
+  if (pc > 4 && !tbLocalOverride) return null;
+
+  const fen = chess.fen(pos);
+  const reqKey = pvPlies > 0 ? `${fen}|pv${pvPlies}` : fen;
+  if (tbProbeCache.has(reqKey)) {
+    const cached = tbProbeCache.get(reqKey);
+    cacheTbResult(reqKey, cached);
+    return cached;
   }
+  const pv6Key = `${fen}|pv6`;
+  if (pvPlies === 0 && tbProbeCache.has(pv6Key)) {
+    const cached = tbProbeCache.get(pv6Key);
+    cacheTbResult(pv6Key, cached);
+    return cached;
+  }
+  if (tbProbeInFlight.has(reqKey)) return tbProbeInFlight.get(reqKey);
+  if (pvPlies === 0 && tbProbeInFlight.has(pv6Key)) return tbProbeInFlight.get(pv6Key);
+
+  const promise = (async () => {
+    try {
+      // Path A: user-selected local tablebase folder
+      if (tbLocalOverride && tbReader) {
+        const res = await tbReader.analyzePosition(pos, chess);
+        if (pvPlies > 0 && res?.supported && !res.partial) {
+          const best0 = res.winning?.[0] || res.drawn?.[0] || res.losing?.[0];
+          if (best0?.action) res.pv = await buildTbPv(pos, best0.action, pvPlies);
+        }
+        cacheTbResult(reqKey, res);
+        if (pvPlies > 0) cacheTbResult(fen, res);
+        return res;
+      }
+
+      // Path B: single-request server-side probe endpoint
+      if (tbServerAvailable !== false && pc <= 4) {
+        try {
+          const resp = await fetch(`/api/tb/probe?fen=${encodeURIComponent(fen)}&pv=${pvPlies}`, {
+            credentials: "same-origin",
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            tbServerAvailable = true;
+            tbStatusMsg = "";
+            cacheTbResult(reqKey, data);
+            if (pvPlies > 0) cacheTbResult(fen, data);
+            return data;
+          }
+          if (resp.status === 404 || resp.status === 503) {
+            tbServerAvailable = false;
+          } else {
+            return null;
+          }
+        } catch {
+          tbServerAvailable = false;
+        }
+      }
+
+      // Path C: fallback static HTTP Range reader (1-ply only, no multi-ply buildTbPv)
+      if (pc > 4) return null;
+      await initTablebaseSource();
+      if (!tbReader) return null;
+      const res = await tbReader.analyzePosition(pos, chess);
+      cacheTbResult(reqKey, res);
+      return res;
+    } catch {
+      return null;
+    } finally {
+      tbProbeInFlight.delete(reqKey);
+    }
+  })();
+
+  tbProbeInFlight.set(reqKey, promise);
+  return promise;
+}
+
+async function probeEngineTablebase(pos, { pvPlies = 0 } = {}) {
+  if (!tb) return null;
+  const pc = pieceCountOf(pos);
+  if (pc < 2 || (!tbLocalOverride && pc > 4) || pc > 6) return null;
+  const res = await probeTablebaseUnified(pos, { pvPlies });
+  return res?.supported && !res.partial ? res : null;
 }
 
 async function buildTbPv(pos, firstAction, maxPlies = 6) {
@@ -1339,7 +1426,11 @@ async function tbAnalysisToLines(tbRes, pos, maxLines = 3) {
   const lines = [];
   for (let i = 0; i < limit; i++) {
     const m = ranked[i];
-    const pv = i === 0 ? await buildTbPv(pos, m.action, 6) : [coordAction(m.action)];
+    const pv = i === 0
+      ? (Array.isArray(tbRes.pv) && tbRes.pv.length
+          ? tbRes.pv
+          : (tbLocalOverride && tbReader ? await buildTbPv(pos, m.action, 6) : [coordAction(m.action)]))
+      : [coordAction(m.action)];
     let cp = null;
     let rawCp = null;
     let mate = null;
@@ -1435,7 +1526,7 @@ function maybeTriggerAiMove() {
   if (pieceCount >= 2 && pieceCount <= 4 && tb) {
     aiThinking = true;
     renderPlayers();
-    probeEngineTablebase(pos).then(tbRes => {
+    probeEngineTablebase(pos, { pvPlies: 0 }).then(tbRes => {
       if (aiSearchId !== reqId || mode !== "ai" || game !== gameRef || game.length - 1 !== ply || !isAiTurn()) return;
       const best = tbRes ? (tbRes.winning?.[0] || tbRes.drawn?.[0] || tbRes.losing?.[0]) : null;
       if (best?.action) {
@@ -2052,6 +2143,7 @@ function makeAction(action, { fromAi = false, animate = true } = {}) {
     triggerAnalysis();
     return;
   }
+  if (mode === "ai" && !fromAi) stopEngineSearch();
   if (cursor < game.length - 1) game = game.slice(0, cursor + 1);
   game = chess.play(game, action);
   cursor = game.length - 1;
@@ -2201,7 +2293,7 @@ function renderPlayers() {
       if (info.rating != null) ratingTxt = `(${info.rating})`;
       deltaVal = info.delta;
     } else if (mode === "ai" && side === aiSide) {
-      label = `Computer (${AI_LEVELS[aiLevel]?.label || "AI"})${aiThinking ? " · thinking…" : ""}`;
+      label = `Computer (${AI_LEVELS[aiLevel]?.label || "AI"})`;
     } else if (mode === "ai") {
       label = currentUser ? currentUser.username : guestName;
     }
@@ -2350,7 +2442,7 @@ function renderGamePanel() {
       const b = el("button", "", game[ply].notation);
       b.type = "button";
       if (ply === cursor) b.setAttribute("aria-current", "step");
-      b.addEventListener("click", () => { cursor = ply; selection = null; renderWorkspace(); });
+      b.addEventListener("click", () => { cursor = ply; selection = null; renderWorkspace(); if (mode === "ai" && isAiTurn()) maybeTriggerAiMove(); });
       row.append(b);
     }
     frag.append(row);
@@ -2625,7 +2717,7 @@ function triggerAnalysis(force = false, opts = {}) {
   };
 
   if (!deeper && pieceCountOf(targetNode.position) >= 2 && pieceCountOf(targetNode.position) <= 4 && tb) {
-    probeEngineTablebase(targetNode.position).then(async (tbRes) => {
+    probeEngineTablebase(targetNode.position, { pvPlies: 6 }).then(async (tbRes) => {
       if (analysisSearchId !== reqId || mode !== "analysis" || view !== "workspace" || analysisNode !== targetNode || !analysisEnabled) return;
       if (tbRes) {
         const lines = await tbAnalysisToLines(tbRes, targetNode.position, analysisMultiPv);
@@ -2836,7 +2928,7 @@ function runNextBulkNode() {
   };
 
   if (pieceCount >= 2 && pieceCount <= 4 && tb) {
-    probeEngineTablebase(targetNode.position).then(async (tbRes) => {
+    probeEngineTablebase(targetNode.position, { pvPlies: 0 }).then(async (tbRes) => {
       if (bulkAnnotate !== runRef || mode !== "analysis" || view !== "workspace") return;
       if (tbRes) {
         const lines = await tbAnalysisToLines(tbRes, targetNode.position, 1);
@@ -3081,25 +3173,26 @@ async function renderBook() {
   document.querySelectorAll(".sidebar").forEach(s => { s.dataset.book = allow ? "open" : "closed"; });
   if (!allow) return;
 
-  await initTablebaseSource();
-  $("book-source").textContent = tbReader ? "3–4pc TB" : "";
   const body = $("book-body");
   const sum = $("book-summary");
-  if (!tbReader) {
-    sum.hidden = true;
-    body.replaceChildren(el("div", "book-empty", tbStatusMsg || "Tablebase unavailable."));
-    return;
-  }
   const pos = currentPosition();
   const reqId = ++bookReqId;
   sum.hidden = true;
   body.replaceChildren(el("div", "book-empty", "Probing tablebase…"));
   try {
-    const analysis = await tbReader.analyzePosition(pos, chess);
+    const analysis = await probeTablebaseUnified(pos, { pvPlies: 0 });
     if (reqId !== bookReqId) return;
+    $("book-source").textContent = tbLocalOverride
+      ? "Local TB"
+      : (tbServerAvailable !== false || tbReader ? "3–4pc TB" : "");
+    if (!tbLocalOverride && tbServerAvailable === false && !tbReader) {
+      sum.hidden = true;
+      body.replaceChildren(el("div", "book-empty", tbStatusMsg || "Tablebase unavailable."));
+      return;
+    }
     if (!analysis?.supported) {
       sum.hidden = true;
-      body.replaceChildren(el("div", "book-empty", "Not in hosted 3–4pc tablebase."));
+      body.replaceChildren(el("div", "book-empty", tbLocalOverride ? "Not in selected local tablebase." : "Not in hosted 3–4pc tablebase."));
       return;
     }
 
@@ -3411,6 +3504,7 @@ function bindEvents() {
       } else if (s === "last") cursor = game.length - 1;
       selection = null;
       renderWorkspace(transition);
+      if (mode === "ai" && isAiTurn()) maybeTriggerAiMove();
     });
   });
 
@@ -3435,7 +3529,12 @@ function bindEvents() {
     const files = ev.target.files;
     if (!files?.length || !tb) return;
     const src = new tb.FileMapSource(files);
-    if (src.fileCount > 0) { tbReader = new tb.TablebaseReader(src); tbStatusMsg = ""; }
+    if (src.fileCount > 0) {
+      tbReader = new tb.TablebaseReader(src);
+      tbLocalOverride = true;
+      tbProbeCache.clear();
+      tbStatusMsg = "";
+    }
     else tbStatusMsg = "No .mmtb files found in that folder.";
     ev.target.value = "";
     renderBook();
@@ -3670,6 +3769,7 @@ function bindEvents() {
       } else if (cursor > 0) {
         const prevAct = game[cursor]?.action;
         cursor--;
+        selection = null;
         renderWorkspace(prevAct ? { action: prevAct, reverse: true } : null);
       }
     } else if (e.key === "ArrowRight") {
@@ -3680,7 +3780,9 @@ function bindEvents() {
       } else if (cursor < game.length - 1) {
         cursor++;
         const nextAct = game[cursor]?.action;
+        selection = null;
         renderWorkspace(nextAct ? { action: nextAct } : null);
+        if (mode === "ai" && isAiTurn()) maybeTriggerAiMove();
       }
     } else if (e.key.toLowerCase() === "f") {
       flipped = !flipped; renderWorkspace();

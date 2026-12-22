@@ -668,7 +668,7 @@
   }
 
   class TablebaseReader {
-    constructor(source, maxBlocks = 48) {
+    constructor(source, maxBlocks = 256) {
       this.source = source;
       this.maxBlocks = maxBlocks;
       this.meta = new Map();       // filename -> { hdr, offsets, payloadStart }
@@ -678,6 +678,7 @@
       this.w5Meta = new Map();     // filename.mmw5 -> { hdr, offsets, payloadStart } | null
       this.w5MetaPending = new Map();
       this.blocks = new Map();     // "file:blk" -> Uint8Array
+      this.blockPending = new Map();
     }
 
     async _readTableMeta(filename, expectedMagic) {
@@ -774,16 +775,25 @@
         this.blocks.set(key, val);
         return val;
       }
-      const start = m.payloadStart + m.offsets[blk];
-      const end = m.payloadStart + m.offsets[blk + 1];
-      const comp = await this.source.readRange(filename, start, end);
-      const raw = decodeW5Block(comp, cnt, m.hdr.numClasses);
-      if (this.blocks.size >= this.maxBlocks) {
-        const oldestKey = this.blocks.keys().next().value;
-        this.blocks.delete(oldestKey);
-      }
-      this.blocks.set(key, raw);
-      return raw;
+      if (this.blockPending.has(key)) return this.blockPending.get(key);
+      const promise = (async () => {
+        try {
+          const start = m.payloadStart + m.offsets[blk];
+          const end = m.payloadStart + m.offsets[blk + 1];
+          const comp = await this.source.readRange(filename, start, end);
+          const raw = decodeW5Block(comp, cnt, m.hdr.numClasses);
+          if (this.blocks.size >= this.maxBlocks) {
+            const oldestKey = this.blocks.keys().next().value;
+            this.blocks.delete(oldestKey);
+          }
+          this.blocks.set(key, raw);
+          return raw;
+        } finally {
+          this.blockPending.delete(key);
+        }
+      })();
+      this.blockPending.set(key, promise);
+      return promise;
     }
 
     async _getBlock(filename, m, blk) {
@@ -794,16 +804,25 @@
         this.blocks.set(key, val);
         return val;
       }
-      const start = m.payloadStart + m.offsets[blk];
-      const end = m.payloadStart + m.offsets[blk + 1];
-      const comp = await this.source.readRange(filename, start, end);
-      const raw = fzstd.decompress(comp);
-      if (this.blocks.size >= this.maxBlocks) {
-        const oldestKey = this.blocks.keys().next().value;
-        this.blocks.delete(oldestKey);
-      }
-      this.blocks.set(key, raw);
-      return raw;
+      if (this.blockPending.has(key)) return this.blockPending.get(key);
+      const promise = (async () => {
+        try {
+          const start = m.payloadStart + m.offsets[blk];
+          const end = m.payloadStart + m.offsets[blk + 1];
+          const comp = await this.source.readRange(filename, start, end);
+          const raw = fzstd.decompress(comp);
+          if (this.blocks.size >= this.maxBlocks) {
+            const oldestKey = this.blocks.keys().next().value;
+            this.blocks.delete(oldestKey);
+          }
+          this.blocks.set(key, raw);
+          return raw;
+        } finally {
+          this.blockPending.delete(key);
+        }
+      })();
+      this.blockPending.set(key, promise);
+      return promise;
     }
 
     async probePosition(position) {

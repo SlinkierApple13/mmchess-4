@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
+const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { URL } = require("url");
@@ -9,7 +10,77 @@ const { createDB, SESSION_TTL_MS } = require("./db");
 
 // Reuse authoritative MMChess 4.14 rules module directly
 const RULES_PATH = process.env.RULES_PATH || path.join(__dirname, "..", "public", "rules.js");
+const TB_PATH = process.env.TB_PATH || path.join(__dirname, "..", "public", "tablebase.js");
+const TB_DIR = process.env.TB_DIR || path.join(__dirname, "..", "public", "tablebases");
 const chess = require(RULES_PATH);
+const tb = require(TB_PATH);
+
+class NodeFsTbSource {
+  constructor(dir) {
+    this.dir = dir;
+    this.files = new Set();
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.endsWith(".mmtb") || name.endsWith(".mmdtz") || name.endsWith(".mmw5")) {
+          this.files.add(name);
+        }
+      }
+    } catch {}
+  }
+  hasFile(name) { return this.files.has(name); }
+  async readRange(name, start, end) {
+    const len = Math.max(0, end - start);
+    const buf = Buffer.allocUnsafe(len);
+    const fh = await fs.promises.open(path.join(this.dir, name), "r");
+    try {
+      const { bytesRead } = await fh.read(buf, 0, len, start);
+      return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+    } finally {
+      await fh.close();
+    }
+  }
+}
+
+const serverTbSource = new NodeFsTbSource(TB_DIR);
+const serverTbReader = serverTbSource.files.size > 0 ? new tb.TablebaseReader(serverTbSource, 128) : null;
+
+async function probeServerTablebase(fen, pvPlies = 0) {
+  const pos = chess.parseFEN(fen);
+  let pc = 0;
+  for (const p of pos.board) if (p) pc++;
+  if (pc > 6) return { supported: false, reason: "too-many-pieces", pieceCount: pc };
+  const res = await serverTbReader.analyzePosition(pos, chess);
+  if (pvPlies > 0 && res?.supported && !res.partial) {
+    const best0 = res.winning?.[0] || res.drawn?.[0] || res.losing?.[0];
+    if (best0?.action) {
+      const pv = [actionCoord(best0.action)];
+      let entries;
+      try {
+        entries = chess.play(chess.startGame(pos), best0.action);
+      } catch {
+        entries = null;
+      }
+      const maxSteps = Math.min(8, pvPlies);
+      if (entries) {
+        for (let i = 1; i < maxSteps; i++) {
+          const cur = entries.at(-1);
+          if (cur.status.result !== "*") break;
+          let cpc = 0;
+          for (const p of cur.position.board) if (p) cpc++;
+          if (cpc > 4) break;
+          const nextTb = await serverTbReader.analyzePosition(cur.position, chess);
+          if (!nextTb?.supported || nextTb.partial) break;
+          const best = nextTb.winning?.[0] || nextTb.drawn?.[0] || nextTb.losing?.[0];
+          if (!best?.action) break;
+          pv.push(actionCoord(best.action));
+          entries = chess.play(entries, best.action);
+        }
+      }
+      res.pv = pv;
+    }
+  }
+  return res;
+}
 
 const PORT = Number(process.env.PORT || 3414);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -1017,6 +1088,31 @@ const server = http.createServer(async (req, res) => {
         activeGames: [...liveGames.values()].filter((g) => g.status === "playing").length,
         seeks: seeks.size,
       });
+    }
+
+    if (req.method === "GET" && p === "/api/tb/probe") {
+      if (!serverTbReader) {
+        return sendJson(res, 503, { error: "Tablebases not available on server." });
+      }
+      const fen = (parsed.searchParams.get("fen") || "").trim();
+      if (!fen || fen.length > 200) {
+        return sendJson(res, 400, { error: "Invalid FEN." });
+      }
+      const pvPlies = Math.max(0, Math.min(8, Math.floor(Number(parsed.searchParams.get("pv")) || 0)));
+      let result;
+      try {
+        result = await probeServerTablebase(fen, pvPlies);
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || "Invalid FEN." });
+      }
+      const body = JSON.stringify(result);
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": Buffer.byteLength(body),
+        "Cache-Control": "public, max-age=86400",
+      });
+      res.end(body);
+      return;
     }
 
     if (req.method === "GET" && p === "/api/auth/me") {
